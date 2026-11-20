@@ -1,49 +1,70 @@
-export const LANGUAGE_TEMPLATES = [
+export const WORKSPACE_TEMPLATES = [
   {
-    id: 'node-20',
-    name: 'Node.js 20 LTS',
-    runtime: 'node:20-alpine',
-    description: 'Fast JavaScript/TypeScript backend & script sandbox',
-    defaultMemoryMb: 256,
-    defaultCpuCores: 0.5,
+    id: 'ws-node-api',
+    name: 'express-microservice',
+    runtime: 'Node.js 20 LTS',
+    cpu: '1 vCPU',
+    memory: '1 GB RAM',
+    status: 'Running',
+    files: [
+      {
+        id: 'file-index',
+        path: 'src/index.js',
+        name: 'index.js',
+        folder: 'src',
+        language: 'javascript',
+        content: `import express from 'express';\nimport { healthRouter } from './routes/health.js';\n\nconst app = express();\napp.use(express.json());\napp.use('/health', healthRouter);\n\napp.listen(3000, () => {\n  console.log('Sandbox API listening on port 3000');\n});\n`
+      },
+      {
+        id: 'file-health',
+        path: 'src/routes/health.js',
+        name: 'health.js',
+        folder: 'src/routes',
+        language: 'javascript',
+        content: `import { Router } from 'express';\n\nexport const healthRouter = Router();\n\nhealthRouter.get('/', (req, res) => {\n  res.json({ status: 'ok', uptime: process.uptime() });\n});\n`
+      },
+      {
+        id: 'file-pkg',
+        path: 'package.json',
+        name: 'package.json',
+        folder: '',
+        language: 'json',
+        content: `{\n  "name": "express-microservice",\n  "version": "1.0.0",\n  "type": "module",\n  "scripts": {\n    "start": "node src/index.js"\n  }\n}\n`
+      },
+      {
+        id: 'file-readme',
+        path: 'README.md',
+        name: 'README.md',
+        folder: '',
+        language: 'markdown',
+        content: `# Express Microservice Sandbox\n\nRun \`npm start\` in the integrated terminal to boot the server.\n`
+      }
+    ]
   },
   {
-    id: 'python-312',
-    name: 'Python 3.12',
-    runtime: 'python:3.12-slim',
-    description: 'Clean environment for scripts, automation & data tasks',
-    defaultMemoryMb: 512,
-    defaultCpuCores: 1.0,
-  },
-  {
-    id: 'cpp-gcc',
-    name: 'C++ 20 (GCC)',
-    runtime: 'gcc:13-bookworm',
-    description: 'Compiled systems & algorithmic execution container',
-    defaultMemoryMb: 256,
-    defaultCpuCores: 0.5,
-  },
-];
-
-export const INITIAL_WORKSPACES = [
-  {
-    id: 'ws-api-gateway',
-    name: 'Distributed Auth Service',
-    templateId: 'node-20',
-    language: 'Node.js 20 LTS',
-    status: 'Ready',
-    lastEdited: '12 mins ago',
-    memoryMb: 256,
-    cpuCores: 0.5,
-  },
-  {
-    id: 'ws-log-parser',
-    name: 'Telemetry Stream Analyzer',
-    templateId: 'python-312',
-    language: 'Python 3.12',
-    status: 'Sleeping',
-    lastEdited: '2 hours ago',
-    memoryMb: 512,
-    cpuCores: 1.0,
-  },
+    id: 'ws-python-ml',
+    name: 'fastapi-inference',
+    runtime: 'Python 3.11',
+    cpu: '2 vCPU',
+    memory: '2 GB RAM',
+    status: 'Stopped',
+    files: [
+      {
+        id: 'file-main-py',
+        path: 'app/main.py',
+        name: 'main.py',
+        folder: 'app',
+        language: 'python',
+        content: `from fastapi import FastAPI\n\napp = FastAPI(title="ForgeCloud Inference Sandbox")\n\n@app.get("/")\ndef read_root():\n    return {"sandbox": "python-3.11", "ready": True}\n`
+      },
+      {
+        id: 'file-req',
+        path: 'requirements.txt',
+        name: 'requirements.txt',
+        folder: '',
+        language: 'plaintext',
+        content: `fastapi==0.115.0\nuvicorn==0.32.0\n`
+      }
+    ]
+  }
 ];
