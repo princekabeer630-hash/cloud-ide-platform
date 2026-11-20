@@ -1,43 +1,22 @@
-import React, { useState } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import React from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import HomePage from './pages/HomePage';
 import WorkspacesPage from './pages/WorkspacesPage';
 import IdeWorkspacePage from './pages/IdeWorkspacePage';
 import SandboxesPage from './pages/SandboxesPage';
-import { INITIAL_WORKSPACES } from './data/mockWorkspaces';
 
 export default function App() {
-  const [workspaces, setWorkspaces] = useState(INITIAL_WORKSPACES);
-
-  const handleCreateWorkspace = (newWorkspace) => {
-    setWorkspaces((prev) => [newWorkspace, ...prev]);
-  };
-
   return (
     <BrowserRouter>
-      <div className="min-h-screen bg-slate-50 text-slate-900">
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
         <Navbar />
-        <main>
+        <main className="flex-1 bg-slate-950">
           <Routes>
-            <Route path="/" element={<HomePage workspaces={workspaces} />} />
-            <Route
-              path="/workspaces"
-              element={
-                <WorkspacesPage
-                  workspaces={workspaces}
-                  onCreateWorkspace={handleCreateWorkspace}
-                />
-              }
-            />
-            <Route
-              path="/ide/:workspaceId"
-              element={<IdeWorkspacePage workspaces={workspaces} />}
-            />
-            <Route
-              path="/sandboxes"
-              element={<SandboxesPage workspaces={workspaces} />}
-            />
+            <Route path="/" element={<HomePage />} />
+            <Route path="/workspaces" element={<WorkspacesPage />} />
+            <Route path="/ide/:workspaceId" element={<IdeWorkspacePage />} />
+            <Route path="/sandboxes" element={<SandboxesPage />} />
           </Routes>
         </main>
       </div>
