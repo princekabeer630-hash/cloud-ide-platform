@@ -1,97 +1,133 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Cpu, Layers, Lock, Zap } from 'lucide-react';
+import { ArrowRight, Cpu, ShieldCheck, Terminal, Zap } from 'lucide-react';
+import { INITIAL_WORKSPACES } from '../data/mockWorkspaces';
 
-const HIGHLIGHTS = [
-  {
-    icon: Zap,
-    title: 'Ephemeral Micro-Sandboxes',
-    desc: 'Spin up isolated execution environments per workspace with sub-second readiness.',
-  },
-  {
-    icon: Lock,
-    title: 'cgroups, Namespaces & seccomp',
-    desc: 'Enforce strict CPU, RAM, PID, and syscall boundaries so untrusted code stays contained.',
-  },
-  {
-    icon: Layers,
-    title: 'Dedicated Multi-Page Workflows',
-    desc: 'Clean separation across workspace management, sandbox policies, and live coding views.',
-  },
-  {
-    icon: Cpu,
-    title: 'Real-Time PTY & LSP Ready',
-    desc: 'Structured architecture ready for interactive shells, language servers, and live logs.',
-  },
-];
+export default function HomePage() {
+  const highlights = [
+    {
+      title: 'Instant Browser IDE',
+      desc: 'Edit multi-file projects in Monaco Editor with syntax highlighting and instant tab switching.',
+      icon: Terminal,
+      accent: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20',
+    },
+    {
+      title: 'Isolated Sandboxes',
+      desc: 'Run Node.js, Python, and C++ workloads inside resource-bounded container profiles.',
+      icon: ShieldCheck,
+      accent: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+    },
+    {
+      title: 'Fast Local Persistence',
+      desc: 'Keep your workspace files and edits saved automatically while iterating on your platform.',
+      icon: Zap,
+      accent: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20',
+    },
+  ];
 
-export default function HomePage({ workspaces }) {
   return (
-    <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
-      {/* Hero Banner */}
-      <section className="rounded-3xl border border-slate-200 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-8 text-white shadow-xl sm:p-12">
-        <div className="inline-flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-1 text-xs font-medium text-indigo-200">
-          Day 1 Foundation • Distributed Cloud IDE Platform
-        </div>
-        <h1 className="mt-5 max-w-3xl text-3xl font-extrabold tracking-tight sm:text-5xl">
-          Code, execute, and isolate workloads in the browser—without local setup friction.
-        </h1>
-        <p className="mt-4 max-w-2xl text-base text-slate-300 sm:text-lg">
-          A multi-page developer cloud platform designed for clean modularity, strict container
-          sandboxing, and real-time browser tooling.
-        </p>
+    <div className="relative min-h-full bg-slate-950 text-slate-100 overflow-hidden">
+      <div className="pointer-events-none absolute -top-28 left-1/2 h-80 w-[42rem] -translate-x-1/2 rounded-full bg-indigo-600/20 blur-3xl" />
 
-        <div className="mt-8 flex flex-wrap items-center gap-4">
-          <Link
-            to="/workspaces"
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-400"
-          >
-            <span>Open Workspaces</span>
-            <ArrowRight className="h-4 w-4" />
-          </Link>
-          <Link
-            to="/sandboxes"
-            className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-semibold text-white transition hover:bg-white/10"
-          >
-            <span>Inspect Sandbox Quotas</span>
-          </Link>
-        </div>
+      <section className="relative mx-auto max-w-7xl px-4 pt-12 pb-16 sm:px-6">
+        <div className="max-w-3xl">
+          <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-medium text-indigo-300 mb-5">
+            <Cpu className="h-3.5 w-3.5" />
+            <span>Cloud-Native Developer Workspace Platform</span>
+          </div>
 
-        {/* Quick Live Summary Strip */}
-        <div className="mt-10 grid grid-cols-2 gap-4 border-t border-white/10 pt-6 sm:grid-cols-4">
-          <div>
-            <p className="text-2xl font-bold text-white">{workspaces.length}</p>
-            <p className="text-xs text-slate-400">Active Workspaces</p>
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-emerald-400">seccomp</p>
-            <p className="text-xs text-slate-400">Syscall Guardrail</p>
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-indigo-300">WSS</p>
-            <p className="text-xs text-slate-400">PTY & LSP Transport</p>
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-amber-300">$0 / mo</p>
-            <p className="text-xs text-slate-400">Self-Hosted Stack</p>
+          <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight">
+            Code, isolate, and ship from{' '}
+            <span className="bg-gradient-to-r from-indigo-400 via-cyan-300 to-emerald-300 bg-clip-text text-transparent">
+              any browser
+            </span>
+          </h1>
+
+          <p className="mt-4 text-base sm:text-lg text-slate-300 leading-relaxed">
+            Spin up pre-configured development environments, switch across multi-file codebases, and monitor isolated execution sandboxes without heavy local setup.
+          </p>
+
+          <div className="mt-8 flex flex-wrap items-center gap-3">
+            <Link
+              to="/ide/ws-node-101"
+              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-950/60 hover:from-indigo-500 hover:to-indigo-400 transition-all"
+            >
+              <span>Launch IDE Studio</span>
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+            <Link
+              to="/workspaces"
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-5 py-2.5 text-sm font-semibold text-slate-200 hover:border-slate-600 hover:bg-slate-800 transition-colors"
+            >
+              <span>Browse Workspaces</span>
+            </Link>
           </div>
         </div>
-      </section>
 
-      {/* Feature Cards */}
-      <section className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-        {HIGHLIGHTS.map(({ icon: Icon, title, desc }) => (
-          <div
-            key={title}
-            className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-              <Icon className="h-5 w-5" />
+        {/* Feature Grid */}
+        <div className="mt-14 grid gap-5 md:grid-cols-3">
+          {highlights.map(({ title, desc, icon: Icon, accent }) => (
+            <div
+              key={title}
+              className="rounded-xl border border-slate-800 bg-slate-900/90 p-6 transition-all duration-200 hover:border-indigo-500/40 hover:bg-slate-900"
+            >
+              <div className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border ${accent} mb-4`}>
+                <Icon className="h-5 w-5" />
+              </div>
+              <h2 className="text-base font-semibold text-white">{title}</h2>
+              <p className="mt-2 text-sm text-slate-400 leading-relaxed">{desc}</p>
             </div>
-            <h2 className="mt-4 text-base font-semibold text-slate-900">{title}</h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">{desc}</p>
+          ))}
+        </div>
+
+        {/* Active Workspaces Preview */}
+        <div className="mt-14">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-bold text-white">Active Workspaces</h2>
+            <Link to="/workspaces" className="text-xs font-medium text-indigo-400 hover:text-indigo-300">
+              View all →
+            </Link>
           </div>
-        ))}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {INITIAL_WORKSPACES.map((ws) => (
+              <div
+                key={ws.id}
+                className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 flex items-center justify-between gap-4 transition-all duration-200 hover:border-indigo-500/40 hover:bg-slate-900"
+              >
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-sm font-semibold text-white">{ws.name}</span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                        ws.status === 'Running'
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          ws.status === 'Running' ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      {ws.status}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-400">
+                    {ws.runtime} • {ws.cpu} • {ws.memory} • Updated {ws.updatedAt}
+                  </p>
+                </div>
+
+                <Link
+                  to={`/ide/${ws.id}`}
+                  className="shrink-0 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-colors"
+                >
+                  Open Editor
+                </Link>
+              </div>
+            ))}
+          </div>
+        </div>
       </section>
     </div>
   );
