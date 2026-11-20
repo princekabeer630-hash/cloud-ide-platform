@@ -1,76 +1,460 @@
-import React from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Code2, TerminalSquare, FolderTree } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import Editor from '@monaco-editor/react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  FileCode2,
+  FilePlus2,
+  Folder,
+  Play,
+  RotateCcw,
+  Save,
+  Terminal,
+} from 'lucide-react';
+import EditorTabs from '../components/EditorTabs';
+import { INITIAL_WORKSPACES } from '../data/mockWorkspaces';
 
-export default function IdeWorkspacePage({ workspaces }) {
+const STORAGE_PREFIX = 'forgecloud_workspace_files_v1_';
+
+function inferLanguage(filePath) {
+  const ext = filePath.split('.').pop()?.toLowerCase();
+  const map = {
+    js: 'javascript',
+    jsx: 'javascript',
+    ts: 'typescript',
+    tsx: 'typescript',
+    py: 'python',
+    cpp: 'cpp',
+    cc: 'cpp',
+    h: 'cpp',
+    json: 'json',
+    md: 'markdown',
+    html: 'html',
+    css: 'css',
+    sh: 'shell',
+  };
+  return map[ext] || 'plaintext';
+}
+
+export default function IdeWorkspacePage() {
   const { workspaceId } = useParams();
-  const workspace = workspaces.find((w) => w.id === workspaceId) || workspaces[0];
+
+  const workspace = useMemo(() => {
+    return (
+      INITIAL_WORKSPACES.find((ws) => ws.id === workspaceId) ||
+      INITIAL_WORKSPACES[0]
+    );
+  }, [workspaceId]);
+
+  const storageKey = `${STORAGE_PREFIX}${workspace.id}`;
+
+  const [files, setFiles] = useState(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // Fallback to default template files if localStorage fails
+    }
+    return workspace.files;
+  });
+
+  const [openTabIds, setOpenTabIds] = useState(() =>
+    files.slice(0, 2).map((f) => f.id)
+  );
+  const [activeFileId, setActiveFileId] = useState(() => files[0]?.id || null);
+  const [dirtyFileIds, setDirtyFileIds] = useState([]);
+  const [collapsedFolders, setCollapsedFolders] = useState({});
+  const [isCreatingFile, setIsCreatingFile] = useState(false);
+  const [newFilePath, setNewFilePath] = useState('');
+  const [consoleLogs, setConsoleLogs] = useState([
+    `[sandbox:${workspace.id}] Container ready (${workspace.runtime} • ${workspace.cpu} / ${workspace.memory})`,
+  ]);
+
+  // Reload state when switching between different workspaces via URL
+  useEffect(() => {
+    let loadedFiles = workspace.files;
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          loadedFiles = parsed;
+        }
+      }
+    } catch {
+      // Ignore storage parse errors
+    }
+    setFiles(loadedFiles);
+    setOpenTabIds(loadedFiles.slice(0, 2).map((f) => f.id));
+    setActiveFileId(loadedFiles[0]?.id || null);
+    setDirtyFileIds([]);
+    setConsoleLogs([
+      `[sandbox:${workspace.id}] Container ready (${workspace.runtime} • ${workspace.cpu} / ${workspace.memory})`,
+    ]);
+  }, [workspace, storageKey]);
+
+  // Keyboard shortcut: Ctrl+S / Cmd+S to persist files to localStorage
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveAll();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
+
+  const activeFile = useMemo(
+    () => files.find((f) => f.id === activeFileId) || null,
+    [files, activeFileId]
+  );
+
+  const openFiles = useMemo(
+    () =>
+      openTabIds
+        .map((id) => files.find((f) => f.id === id))
+        .filter(Boolean),
+    [openTabIds, files]
+  );
+
+  // Group files by top-level folder for clean explorer rendering
+  const groupedTree = useMemo(() => {
+    const folders = {};
+    const rootFiles = [];
+
+    files.forEach((file) => {
+      const slashIndex = file.path.indexOf('/');
+      if (slashIndex === -1) {
+        rootFiles.push(file);
+      } else {
+        const folderName = file.path.slice(0, slashIndex);
+        if (!folders[folderName]) folders[folderName] = [];
+        folders[folderName].push(file);
+      }
+    });
+
+    return { folders, rootFiles };
+  }, [files]);
+
+  const handleOpenFile = (fileId) => {
+    if (!openTabIds.includes(fileId)) {
+      setOpenTabIds((prev) => [...prev, fileId]);
+    }
+    setActiveFileId(fileId);
+  };
+
+  const handleCloseTab = (fileId) => {
+    const updated = openTabIds.filter((id) => id !== fileId);
+    setOpenTabIds(updated);
+    if (activeFileId === fileId) {
+      setActiveFileId(updated[updated.length - 1] || null);
+    }
+  };
+
+  const handleEditorChange = (value) => {
+    if (!activeFile) return;
+    const nextContent = value ?? '';
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.id === activeFile.id ? { ...f, content: nextContent } : f
+      )
+    );
+    setDirtyFileIds((prev) =>
+      prev.includes(activeFile.id) ? prev : [...prev, activeFile.id]
+    );
+  };
+
+  const handleSaveAll = () => {
+    localStorage.setItem(storageKey, JSON.stringify(files));
+    setDirtyFileIds([]);
+    const time = new Date().toLocaleTimeString();
+    setConsoleLogs((prev) => [
+      ...prev,
+      `[${time}] Saved workspace state to localStorage (${files.length} files synced).`,
+    ]);
+  };
+
+  const handleResetWorkspace = () => {
+    localStorage.removeItem(storageKey);
+    setFiles(workspace.files);
+    setOpenTabIds(workspace.files.slice(0, 2).map((f) => f.id));
+    setActiveFileId(workspace.files[0]?.id || null);
+    setDirtyFileIds([]);
+    setConsoleLogs((prev) => [
+      ...prev,
+      `[reset] Restored default template files for ${workspace.name}.`,
+    ]);
+  };
+
+  const handleCreateFile = (e) => {
+    e.preventDefault();
+    const cleaned = newFilePath.trim().replace(/^\/+/, '');
+    if (!cleaned) return;
+
+    const existing = files.find((f) => f.path === cleaned);
+    if (existing) {
+      handleOpenFile(existing.id);
+      setNewFilePath('');
+      setIsCreatingFile(false);
+      return;
+    }
+
+    const created = {
+      id: `file-${Date.now()}`,
+      path: cleaned,
+      language: inferLanguage(cleaned),
+      content: `// ${cleaned}\n`,
+    };
+
+    const nextFiles = [...files, created];
+    setFiles(nextFiles);
+    localStorage.setItem(storageKey, JSON.stringify(nextFiles));
+    setOpenTabIds((prev) => [...prev, created.id]);
+    setActiveFileId(created.id);
+    setNewFilePath('');
+    setIsCreatingFile(false);
+  };
+
+  const handleRunActiveFile = () => {
+    if (!activeFile) return;
+    handleSaveAll();
+    const time = new Date().toLocaleTimeString();
+    setConsoleLogs((prev) => [
+      ...prev,
+      `[${time}] $ sandbox-exec --container=${workspace.id} ${activeFile.path}`,
+      `[stdout] Executed ${activeFile.path} (${activeFile.content.split('\n').length} lines) — Exit code 0`,
+    ]);
+  };
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="h-[calc(100vh-4rem)] flex flex-col bg-slate-950 text-slate-100">
+      {/* Top IDE Toolbar */}
+      <div className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/workspaces"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>All Workspaces</span>
+            <ArrowLeft className="w-4 h-4" />
+            Workspaces
           </Link>
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">{workspace.name}</h1>
-            <p className="text-xs text-slate-500">
-              Runtime: {workspace.language} • ID: {workspace.id}
-            </p>
-          </div>
+          <span className="text-slate-700">/</span>
+          <span className="font-semibold text-sm text-white truncate">
+            {workspace.name}
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 text-xs">
+            <Cpu className="w-3 h-3" />
+            {workspace.runtime}
+          </span>
         </div>
-        <span className="rounded-lg bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
-          Day 1 Shell Ready • Monaco & PTY Coming Next
-        </span>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleResetWorkspace}
+            title="Reset to template defaults"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition-colors"
+          >
+            <Save className="w-3.5 h-3.5 text-indigo-400" />
+            Save{dirtyFileIds.length > 0 ? ` (${dirtyFileIds.length})` : ''}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRunActiveFile}
+            disabled={!activeFile}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors"
+          >
+            <Play className="w-3.5 h-3.5" />
+            Run File
+          </button>
+        </div>
       </div>
 
-      {/* Multi-pane IDE skeleton */}
-      <div className="grid min-h-[520px] grid-cols-1 overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 text-slate-200 shadow-lg lg:grid-cols-12">
-        <aside className="border-b border-slate-800 bg-slate-900/80 p-4 lg:col-span-3 lg:border-b-0 lg:border-r">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <FolderTree className="h-4 w-4 text-indigo-400" />
-            <span>Project Explorer</span>
+      {/* Main Split Body */}
+      <div className="flex-1 flex min-h-0">
+        {/* Left File Explorer */}
+        <aside className="w-60 bg-slate-900/80 border-r border-slate-800 flex flex-col shrink-0">
+          <div className="h-10 px-3 border-b border-slate-800 flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Explorer
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsCreatingFile((v) => !v)}
+              title="New File"
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
+            >
+              <FilePlus2 className="w-4 h-4" />
+            </button>
           </div>
-          <ul className="mt-4 space-y-2 text-sm text-slate-300">
-            <li className="rounded-lg bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-300">
-              index.js
-            </li>
-            <li className="rounded-lg px-3 py-1.5 text-slate-400 hover:bg-slate-800/60">
-              package.json
-            </li>
-            <li className="rounded-lg px-3 py-1.5 text-slate-400 hover:bg-slate-800/60">
-              README.md
-            </li>
-          </ul>
+
+          {isCreatingFile && (
+            <form
+              onSubmit={handleCreateFile}
+              className="p-2 border-b border-slate-800 bg-slate-950"
+            >
+              <input
+                type="text"
+                value={newFilePath}
+                onChange={(e) => setNewFilePath(e.target.value)}
+                placeholder="e.g. src/utils.js"
+                autoFocus
+                className="w-full px-2 py-1 text-xs bg-slate-900 border border-slate-700 rounded text-white focus:outline-none focus:border-indigo-500"
+              />
+            </form>
+          )}
+
+          <div className="flex-1 overflow-y-auto py-2 text-xs">
+            {/* Folder Groups */}
+            {Object.entries(groupedTree.folders).map(([folderName, folderFiles]) => {
+              const isCollapsed = !!collapsedFolders[folderName];
+              return (
+                <div key={folderName} className="mb-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedFolders((prev) => ({
+                        ...prev,
+                        [folderName]: !prev[folderName],
+                      }))
+                    }
+                    className="w-full px-3 py-1.5 flex items-center gap-1.5 text-slate-300 hover:bg-slate-800/60 font-medium"
+                  >
+                    {isCollapsed ? (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                    <Folder className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>{folderName}</span>
+                  </button>
+
+                  {!isCollapsed &&
+                    folderFiles.map((file) => {
+                      const active = file.id === activeFileId;
+                      return (
+                        <button
+                          key={file.id}
+                          type="button"
+                          onClick={() => handleOpenFile(file.id)}
+                          className={`w-full pl-8 pr-3 py-1.5 flex items-center gap-2 text-left transition-colors ${
+                            active
+                              ? 'bg-indigo-600/20 text-indigo-200 font-medium'
+                              : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                          }`}
+                        >
+                          <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span className="truncate">
+                            {file.path.slice(folderName.length + 1)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
+              );
+            })}
+
+            {/* Root Files */}
+            {groupedTree.rootFiles.map((file) => {
+              const active = file.id === activeFileId;
+              return (
+                <button
+                  key={file.id}
+                  type="button"
+                  onClick={() => handleOpenFile(file.id)}
+                  className={`w-full px-3 py-1.5 flex items-center gap-2 text-left transition-colors ${
+                    active
+                      ? 'bg-indigo-600/20 text-indigo-200 font-medium'
+                      : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                  }`}
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="truncate">{file.path}</span>
+                </button>
+              );
+            })}
+          </div>
         </aside>
 
-        <section className="flex flex-col justify-between lg:col-span-9">
-          <div className="flex-1 p-6">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <Code2 className="h-4 w-4 text-emerald-400" />
-              <span>Editor Canvas (Monaco Integration Scheduled)</span>
-            </div>
-            <pre className="mt-4 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 p-4 font-mono text-sm text-emerald-300">
-{`// Workspace: ${workspace.name}
-console.log("ForgeCloud IDE workspace initialized.");`}
-            </pre>
+        {/* Center Editor + Bottom Output Terminal */}
+        <div className="flex-1 flex flex-col min-w-0">
+          <EditorTabs
+            openFiles={openFiles}
+            activeFileId={activeFileId}
+            dirtyFileIds={dirtyFileIds}
+            onSelectTab={setActiveFileId}
+            onCloseTab={handleCloseTab}
+          />
+
+          <div className="flex-1 min-h-0">
+            {activeFile ? (
+              <Editor
+                height="100%"
+                theme="vs-dark"
+                path={activeFile.path}
+                language={activeFile.language || inferLanguage(activeFile.path)}
+                value={activeFile.content}
+                onChange={handleEditorChange}
+                options={{
+                  fontSize: 14,
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                  tabSize: 2,
+                }}
+              />
+            ) : (
+              <div className="h-full flex items-center justify-center text-sm text-slate-500">
+                Select or create a file in the Explorer to start editing.
+              </div>
+            )}
           </div>
 
-          <div className="border-t border-slate-800 bg-slate-900 p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <TerminalSquare className="h-4 w-4 text-amber-400" />
-              <span>Sandbox Terminal (xterm.js + node-pty Scheduled)</span>
+          {/* Sandbox Output Pane */}
+          <div className="h-40 bg-slate-950 border-t border-slate-800 flex flex-col shrink-0">
+            <div className="h-8 px-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                Sandbox Console Output
+              </span>
+              <button
+                type="button"
+                onClick={() => setConsoleLogs([])}
+                className="text-slate-500 hover:text-slate-300"
+              >
+                Clear
+              </button>
             </div>
-            <p className="mt-2 font-mono text-xs text-slate-400">
-              $ container --runtime={workspace.language} --status=standby
-            </p>
+            <div className="flex-1 overflow-y-auto p-3 font-mono text-xs space-y-1 text-slate-300">
+              {consoleLogs.length === 0 ? (
+                <div className="text-slate-600">Console cleared.</div>
+              ) : (
+                consoleLogs.map((line, idx) => (
+                  <div key={idx} className="leading-relaxed">
+                    {line}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
-        </section>
+        </div>
       </div>
     </div>
   );
