@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  CheckCircle2,
   Code2,
   Cpu,
   FolderGit2,
@@ -13,6 +14,36 @@ import {
 import { INITIAL_WORKSPACES, LANGUAGE_TEMPLATES } from '../data/mockWorkspaces';
 
 const WORKSPACES_STORAGE_KEY = 'forgecloud_workspaces_list_v1';
+
+const FALLBACK_TEMPLATES = [
+  {
+    id: 'node-api',
+    name: 'Node.js REST API',
+    runtime: 'Node.js 20 LTS',
+    cpu: '1 vCPU',
+    memory: '512 MB',
+  },
+  {
+    id: 'python-ml',
+    name: 'Python Data & Scripts',
+    runtime: 'Python 3.11',
+    cpu: '1 vCPU',
+    memory: '1024 MB',
+  },
+  {
+    id: 'cpp-systems',
+    name: 'C++20 Systems Sandbox',
+    runtime: 'GCC 13 / C++20',
+    cpu: '2 vCPU',
+    memory: '1024 MB',
+  },
+];
+
+function getTemplates() {
+  return Array.isArray(LANGUAGE_TEMPLATES) && LANGUAGE_TEMPLATES.length > 0
+    ? LANGUAGE_TEMPLATES
+    : FALLBACK_TEMPLATES;
+}
 
 function buildStarterFiles(template) {
   if (template?.id === 'python-ml') {
@@ -48,6 +79,8 @@ function buildStarterFiles(template) {
 }
 
 export default function WorkspacesPage() {
+  const templates = getTemplates();
+
   const [workspaces, setWorkspaces] = useState(() => {
     try {
       const saved = localStorage.getItem(WORKSPACES_STORAGE_KEY);
@@ -58,15 +91,18 @@ export default function WorkspacesPage() {
     } catch {
       // Fallback to initial fixtures on storage error
     }
-    return INITIAL_WORKSPACES;
+    return INITIAL_WORKSPACES || [];
   });
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [name, setName] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState(
-    LANGUAGE_TEMPLATES[0]?.id || 'node-api'
+    templates[0]?.id || 'node-api'
   );
+  const [feedback, setFeedback] = useState('');
+  const [successBanner, setSuccessBanner] = useState('');
+  const [activityLog, setActivityLog] = useState([]);
 
   useEffect(() => {
     try {
@@ -76,52 +112,82 @@ export default function WorkspacesPage() {
     }
   }, [workspaces]);
 
-  const handleCreateWorkspace = (e) => {
-    e.preventDefault();
+  const createWorkspaceNow = () => {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      setFeedback('Enter a workspace name first (for example: billing-api-worker).');
+      setSuccessBanner('');
+      return;
+    }
 
     const template =
-      LANGUAGE_TEMPLATES.find((t) => t.id === selectedTemplateId) ||
-      LANGUAGE_TEMPLATES[0];
+      templates.find((t) => t.id === selectedTemplateId) || templates[0];
 
     const slug = trimmed
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/^-|-$/g, '');
 
+    const finalName = slug || trimmed;
     const newWs = {
-      id: `ws-${slug || 'custom'}-${Date.now().toString().slice(-4)}`,
-      name: slug || trimmed,
+      id: `ws-${finalName}-${Date.now().toString().slice(-4)}`,
+      name: finalName,
       templateId: template.id,
       runtime: template.runtime,
       status: 'Running',
-      cpu: template.cpu,
-      memory: template.memory,
+      cpu: template.cpu || '1 vCPU',
+      memory: template.memory || '512 MB',
       updatedAt: 'Just now',
       files: buildStarterFiles(template),
     };
 
+    const timestamp = new Date().toLocaleTimeString();
+    const successMsg = `Workspace "${finalName}" (${template.runtime}) created successfully.`;
+
     setWorkspaces((prev) => [newWs, ...prev]);
     setName('');
+    setFeedback('');
+    setSuccessBanner(successMsg);
+    setActivityLog((prev) => [
+      `[${timestamp}] ${successMsg} (${newWs.cpu} / ${newWs.memory})`,
+      ...prev,
+    ]);
+  };
+
+  const handleCreateWorkspace = (e) => {
+    e.preventDefault();
+    createWorkspaceNow();
   };
 
   const toggleStatus = (id) => {
     setWorkspaces((prev) =>
-      prev.map((ws) =>
-        ws.id === id
-          ? {
-              ...ws,
-              status: ws.status === 'Running' ? 'Stopped' : 'Running',
-              updatedAt: 'Just now',
-            }
-          : ws
-      )
+      prev.map((ws) => {
+        if (ws.id !== id) return ws;
+        const nextStatus = ws.status === 'Running' ? 'Stopped' : 'Running';
+        const timestamp = new Date().toLocaleTimeString();
+        setActivityLog((logs) => [
+          `[${timestamp}] Workspace "${ws.name}" switched to ${nextStatus}.`,
+          ...logs,
+        ]);
+        return {
+          ...ws,
+          status: nextStatus,
+          updatedAt: 'Just now',
+        };
+      })
     );
   };
 
   const handleDelete = (id) => {
+    const target = workspaces.find((ws) => ws.id === id);
     setWorkspaces((prev) => prev.filter((ws) => ws.id !== id));
+    if (target) {
+      const timestamp = new Date().toLocaleTimeString();
+      setActivityLog((logs) => [
+        `[${timestamp}] Workspace "${target.name}" deleted.`,
+        ...logs,
+      ]);
+    }
   };
 
   const filteredWorkspaces = workspaces.filter((ws) => {
@@ -130,7 +196,7 @@ export default function WorkspacesPage() {
     const matchesQuery =
       !q ||
       ws.name.toLowerCase().includes(q) ||
-      ws.runtime.toLowerCase().includes(q);
+      (ws.runtime || '').toLowerCase().includes(q);
     return matchesStatus && matchesQuery;
   });
 
@@ -164,7 +230,10 @@ export default function WorkspacesPage() {
             <input
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (feedback) setFeedback('');
+              }}
               placeholder="e.g. billing-api-worker"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
@@ -179,7 +248,7 @@ export default function WorkspacesPage() {
               onChange={(e) => setSelectedTemplateId(e.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
             >
-              {LANGUAGE_TEMPLATES.map((tpl) => (
+              {templates.map((tpl) => (
                 <option key={tpl.id} value={tpl.id}>
                   {tpl.name} ({tpl.runtime})
                 </option>
@@ -190,12 +259,34 @@ export default function WorkspacesPage() {
           <div className="md:col-span-3">
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-500 px-4 py-2 text-sm font-semibold text-white hover:from-indigo-500 hover:to-indigo-400 transition-all"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-500 px-4 py-2 text-sm font-semibold text-white hover:from-indigo-500 hover:to-indigo-400 transition-all cursor-pointer"
             >
               <Plus className="h-4 w-4" />
               <span>Create Workspace</span>
             </button>
           </div>
+
+          {feedback && (
+            <div className="md:col-span-12 text-xs text-amber-300 pt-1">
+              {feedback}
+            </div>
+          )}
+
+          {successBanner && (
+            <div className="md:col-span-12 flex items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs sm:text-sm text-emerald-200">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span>{successBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuccessBanner('')}
+                className="text-xs text-emerald-300 hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </form>
 
         {/* Search & Status Filter */}
@@ -316,6 +407,20 @@ export default function WorkspacesPage() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Workspace Activity Log */}
+        {activityLog.length > 0 && (
+          <div className="mt-8 rounded-xl border border-slate-800 bg-slate-900/80 p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+              Workspace Activity Log
+            </div>
+            <div className="space-y-1 font-mono text-xs text-slate-300">
+              {activityLog.map((entry, index) => (
+                <div key={index}>{entry}</div>
+              ))}
+            </div>
           </div>
         )}
       </div>

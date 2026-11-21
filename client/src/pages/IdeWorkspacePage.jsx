@@ -17,7 +17,21 @@ import {
 import EditorTabs from '../components/EditorTabs';
 import { INITIAL_WORKSPACES } from '../data/mockWorkspaces';
 
+const WORKSPACES_STORAGE_KEY = 'forgecloud_workspaces_list_v1';
 const STORAGE_PREFIX = 'forgecloud_workspace_files_v1_';
+
+function loadAllWorkspaces() {
+  try {
+    const saved = localStorage.getItem(WORKSPACES_STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // Fallback to initial fixtures on parse/storage error
+  }
+  return INITIAL_WORKSPACES;
+}
 
 function inferLanguage(filePath) {
   const ext = filePath.split('.').pop()?.toLowerCase();
@@ -43,8 +57,10 @@ export default function IdeWorkspacePage() {
   const { workspaceId } = useParams();
 
   const workspace = useMemo(() => {
+    const allWorkspaces = loadAllWorkspaces();
     return (
-      INITIAL_WORKSPACES.find((ws) => ws.id === workspaceId) ||
+      allWorkspaces.find((ws) => ws.id === workspaceId) ||
+      allWorkspaces[0] ||
       INITIAL_WORKSPACES[0]
     );
   }, [workspaceId]);
@@ -59,9 +75,9 @@ export default function IdeWorkspacePage() {
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {
-      // Fallback to default template files if localStorage fails
+      // Fallback to workspace files if localStorage fails
     }
-    return workspace.files;
+    return workspace.files || [];
   });
 
   const [openTabIds, setOpenTabIds] = useState(() =>
@@ -76,9 +92,8 @@ export default function IdeWorkspacePage() {
     `[sandbox:${workspace.id}] Container ready (${workspace.runtime} • ${workspace.cpu} / ${workspace.memory})`,
   ]);
 
-  // Reload state when switching between different workspaces via URL
   useEffect(() => {
-    let loadedFiles = workspace.files;
+    let loadedFiles = workspace.files || [];
     try {
       const saved = localStorage.getItem(storageKey);
       if (saved) {
@@ -99,18 +114,6 @@ export default function IdeWorkspacePage() {
     ]);
   }, [workspace, storageKey]);
 
-  // Keyboard shortcut: Ctrl+S / Cmd+S to persist files to localStorage
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSaveAll();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  });
-
   const activeFile = useMemo(
     () => files.find((f) => f.id === activeFileId) || null,
     [files, activeFileId]
@@ -124,7 +127,6 @@ export default function IdeWorkspacePage() {
     [openTabIds, files]
   );
 
-  // Group files by top-level folder for clean explorer rendering
   const groupedTree = useMemo(() => {
     const folders = {};
     const rootFiles = [];
@@ -142,6 +144,42 @@ export default function IdeWorkspacePage() {
 
     return { folders, rootFiles };
   }, [files]);
+
+  const syncWorkspaceRecord = (nextFiles) => {
+    try {
+      const allWorkspaces = loadAllWorkspaces();
+      const updatedList = allWorkspaces.map((item) =>
+        item.id === workspace.id
+          ? { ...item, files: nextFiles, updatedAt: 'Just now' }
+          : item
+      );
+      localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(updatedList));
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+
+  const handleSaveAll = () => {
+    localStorage.setItem(storageKey, JSON.stringify(files));
+    syncWorkspaceRecord(files);
+    setDirtyFileIds([]);
+    const time = new Date().toLocaleTimeString();
+    setConsoleLogs((prev) => [
+      ...prev,
+      `[${time}] Saved workspace state to localStorage (${files.length} files synced).`,
+    ]);
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveAll();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
 
   const handleOpenFile = (fileId) => {
     if (!openTabIds.includes(fileId)) {
@@ -171,21 +209,12 @@ export default function IdeWorkspacePage() {
     );
   };
 
-  const handleSaveAll = () => {
-    localStorage.setItem(storageKey, JSON.stringify(files));
-    setDirtyFileIds([]);
-    const time = new Date().toLocaleTimeString();
-    setConsoleLogs((prev) => [
-      ...prev,
-      `[${time}] Saved workspace state to localStorage (${files.length} files synced).`,
-    ]);
-  };
-
   const handleResetWorkspace = () => {
+    const defaultFiles = workspace.files || [];
     localStorage.removeItem(storageKey);
-    setFiles(workspace.files);
-    setOpenTabIds(workspace.files.slice(0, 2).map((f) => f.id));
-    setActiveFileId(workspace.files[0]?.id || null);
+    setFiles(defaultFiles);
+    setOpenTabIds(defaultFiles.slice(0, 2).map((f) => f.id));
+    setActiveFileId(defaultFiles[0]?.id || null);
     setDirtyFileIds([]);
     setConsoleLogs((prev) => [
       ...prev,
@@ -216,6 +245,7 @@ export default function IdeWorkspacePage() {
     const nextFiles = [...files, created];
     setFiles(nextFiles);
     localStorage.setItem(storageKey, JSON.stringify(nextFiles));
+    syncWorkspaceRecord(nextFiles);
     setOpenTabIds((prev) => [...prev, created.id]);
     setActiveFileId(created.id);
     setNewFilePath('');
@@ -235,7 +265,6 @@ export default function IdeWorkspacePage() {
 
   return (
     <div className="h-[calc(100vh-4rem)] flex flex-col bg-slate-950 text-slate-100">
-      {/* Top IDE Toolbar */}
       <div className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <Link
@@ -287,9 +316,7 @@ export default function IdeWorkspacePage() {
         </div>
       </div>
 
-      {/* Main Split Body */}
       <div className="flex-1 flex min-h-0">
-        {/* Left File Explorer */}
         <aside className="w-60 bg-slate-900/80 border-r border-slate-800 flex flex-col shrink-0">
           <div className="h-10 px-3 border-b border-slate-800 flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -322,7 +349,6 @@ export default function IdeWorkspacePage() {
           )}
 
           <div className="flex-1 overflow-y-auto py-2 text-xs">
-            {/* Folder Groups */}
             {Object.entries(groupedTree.folders).map(([folderName, folderFiles]) => {
               const isCollapsed = !!collapsedFolders[folderName];
               return (
@@ -371,7 +397,6 @@ export default function IdeWorkspacePage() {
               );
             })}
 
-            {/* Root Files */}
             {groupedTree.rootFiles.map((file) => {
               const active = file.id === activeFileId;
               return (
@@ -393,7 +418,6 @@ export default function IdeWorkspacePage() {
           </div>
         </aside>
 
-        {/* Center Editor + Bottom Output Terminal */}
         <div className="flex-1 flex flex-col min-w-0">
           <EditorTabs
             openFiles={openFiles}
@@ -427,7 +451,6 @@ export default function IdeWorkspacePage() {
             )}
           </div>
 
-          {/* Sandbox Output Pane */}
           <div className="h-40 bg-slate-950 border-t border-slate-800 flex flex-col shrink-0">
             <div className="h-8 px-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
               <span className="inline-flex items-center gap-1.5 font-medium">
