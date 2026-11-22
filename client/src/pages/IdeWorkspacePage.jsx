@@ -9,10 +9,12 @@ import {
   FileCode2,
   FilePlus2,
   Folder,
+  FolderOpen,
   Play,
   RotateCcw,
   Save,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import EditorTabs from '../components/EditorTabs';
 import { INITIAL_WORKSPACES } from '../data/mockWorkspaces';
@@ -51,6 +53,43 @@ function inferLanguage(filePath) {
     sh: 'shell',
   };
   return map[ext] || 'plaintext';
+}
+
+function buildNestedTree(files) {
+  const root = { type: 'folder', name: 'root', path: '', children: {} };
+
+  files.forEach((file) => {
+    const parts = file.path.split('/').filter(Boolean);
+    let current = root;
+
+    parts.forEach((part, index) => {
+      const isLeaf = index === parts.length - 1;
+      const currentPath = parts.slice(0, index + 1).join('/');
+
+      if (!current.children[part]) {
+        current.children[part] = isLeaf
+          ? { type: 'file', name: part, path: currentPath, file }
+          : { type: 'folder', name: part, path: currentPath, children: {} };
+      }
+      if (!isLeaf) {
+        current = current.children[part];
+      }
+    });
+  });
+
+  const sortLevel = (childrenObj) =>
+    Object.values(childrenObj)
+      .sort((a, b) => {
+        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      })
+      .map((node) =>
+        node.type === 'folder'
+          ? { ...node, items: sortLevel(node.children) }
+          : node
+      );
+
+  return sortLevel(root.children);
 }
 
 export default function IdeWorkspacePage() {
@@ -127,30 +166,19 @@ export default function IdeWorkspacePage() {
     [openTabIds, files]
   );
 
-  const groupedTree = useMemo(() => {
-    const folders = {};
-    const rootFiles = [];
-
-    files.forEach((file) => {
-      const slashIndex = file.path.indexOf('/');
-      if (slashIndex === -1) {
-        rootFiles.push(file);
-      } else {
-        const folderName = file.path.slice(0, slashIndex);
-        if (!folders[folderName]) folders[folderName] = [];
-        folders[folderName].push(file);
-      }
-    });
-
-    return { folders, rootFiles };
-  }, [files]);
+  const treeNodes = useMemo(() => buildNestedTree(files), [files]);
 
   const syncWorkspaceRecord = (nextFiles) => {
     try {
       const allWorkspaces = loadAllWorkspaces();
       const updatedList = allWorkspaces.map((item) =>
         item.id === workspace.id
-          ? { ...item, files: nextFiles, updatedAt: 'Just now' }
+          ? {
+              ...item,
+              files: nextFiles,
+              fileCount: nextFiles.length,
+              updatedAt: 'Just now',
+            }
           : item
       );
       localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(updatedList));
@@ -159,10 +187,14 @@ export default function IdeWorkspacePage() {
     }
   };
 
+  const persistFiles = (nextFiles, nextDirtyIds = dirtyFileIds) => {
+    localStorage.setItem(storageKey, JSON.stringify(nextFiles));
+    syncWorkspaceRecord(nextFiles);
+    setDirtyFileIds(nextDirtyIds);
+  };
+
   const handleSaveAll = () => {
-    localStorage.setItem(storageKey, JSON.stringify(files));
-    syncWorkspaceRecord(files);
-    setDirtyFileIds([]);
+    persistFiles(files, []);
     const time = new Date().toLocaleTimeString();
     setConsoleLogs((prev) => [
       ...prev,
@@ -212,6 +244,7 @@ export default function IdeWorkspacePage() {
   const handleResetWorkspace = () => {
     const defaultFiles = workspace.files || [];
     localStorage.removeItem(storageKey);
+    syncWorkspaceRecord(defaultFiles);
     setFiles(defaultFiles);
     setOpenTabIds(defaultFiles.slice(0, 2).map((f) => f.id));
     setActiveFileId(defaultFiles[0]?.id || null);
@@ -235,21 +268,36 @@ export default function IdeWorkspacePage() {
       return;
     }
 
+    const now = new Date().toISOString();
     const created = {
       id: `file-${Date.now()}`,
       path: cleaned,
       language: inferLanguage(cleaned),
       content: `// ${cleaned}\n`,
+      updatedAt: now,
     };
 
     const nextFiles = [...files, created];
     setFiles(nextFiles);
-    localStorage.setItem(storageKey, JSON.stringify(nextFiles));
-    syncWorkspaceRecord(nextFiles);
+    persistFiles(nextFiles);
     setOpenTabIds((prev) => [...prev, created.id]);
     setActiveFileId(created.id);
     setNewFilePath('');
     setIsCreatingFile(false);
+  };
+
+  const handleDeleteFile = (fileId) => {
+    if (files.length <= 1) return;
+    const nextFiles = files.filter((f) => f.id !== fileId);
+    const nextTabs = openTabIds.filter((id) => id !== fileId);
+    const nextDirty = dirtyFileIds.filter((id) => id !== fileId);
+
+    setFiles(nextFiles);
+    setOpenTabIds(nextTabs);
+    if (activeFileId === fileId) {
+      setActiveFileId(nextTabs[nextTabs.length - 1] || nextFiles[0]?.id || null);
+    }
+    persistFiles(nextFiles, nextDirty);
   };
 
   const handleRunActiveFile = () => {
@@ -261,6 +309,86 @@ export default function IdeWorkspacePage() {
       `[${time}] $ sandbox-exec --container=${workspace.id} ${activeFile.path}`,
       `[stdout] Executed ${activeFile.path} (${activeFile.content.split('\n').length} lines) — Exit code 0`,
     ]);
+  };
+
+  const renderTreeNode = (node, depth = 0) => {
+    const paddingLeft = 12 + depth * 12;
+
+    if (node.type === 'folder') {
+      const isCollapsed = !!collapsedFolders[node.path];
+      return (
+        <div key={node.path}>
+          <button
+            type="button"
+            onClick={() =>
+              setCollapsedFolders((prev) => ({
+                ...prev,
+                [node.path]: !prev[node.path],
+              }))
+            }
+            style={{ paddingLeft }}
+            className="w-full pr-2 py-1.5 flex items-center gap-1.5 text-slate-300 hover:bg-slate-800/60 font-medium text-left"
+          >
+            {isCollapsed ? (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            )}
+            {isCollapsed ? (
+              <Folder className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            ) : (
+              <FolderOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            )}
+            <span className="truncate">{node.name}</span>
+          </button>
+
+          {!isCollapsed &&
+            node.items.map((child) => renderTreeNode(child, depth + 1))}
+        </div>
+      );
+    }
+
+    const file = node.file;
+    const active = file.id === activeFileId;
+    const isDirty = dirtyFileIds.includes(file.id);
+
+    return (
+      <div
+        key={file.id}
+        style={{ paddingLeft }}
+        onClick={() => handleOpenFile(file.id)}
+        className={`group pr-2 py-1.5 flex items-center justify-between cursor-pointer transition-colors ${
+          active
+            ? 'bg-indigo-600/20 text-indigo-200 font-medium'
+            : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span className="truncate">{node.name}</span>
+          {isDirty && (
+            <span
+              title="Unsaved changes"
+              className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+            />
+          )}
+        </div>
+
+        {files.length > 1 && (
+          <button
+            type="button"
+            title={`Delete ${file.path}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDeleteFile(file.id);
+            }}
+            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-rose-400 transition-opacity"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -341,7 +469,7 @@ export default function IdeWorkspacePage() {
                 type="text"
                 value={newFilePath}
                 onChange={(e) => setNewFilePath(e.target.value)}
-                placeholder="e.g. src/utils.js"
+                placeholder="e.g. src/utils/helpers.js"
                 autoFocus
                 className="w-full px-2 py-1 text-xs bg-slate-900 border border-slate-700 rounded text-white focus:outline-none focus:border-indigo-500"
               />
@@ -349,72 +477,7 @@ export default function IdeWorkspacePage() {
           )}
 
           <div className="flex-1 overflow-y-auto py-2 text-xs">
-            {Object.entries(groupedTree.folders).map(([folderName, folderFiles]) => {
-              const isCollapsed = !!collapsedFolders[folderName];
-              return (
-                <div key={folderName} className="mb-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCollapsedFolders((prev) => ({
-                        ...prev,
-                        [folderName]: !prev[folderName],
-                      }))
-                    }
-                    className="w-full px-3 py-1.5 flex items-center gap-1.5 text-slate-300 hover:bg-slate-800/60 font-medium"
-                  >
-                    {isCollapsed ? (
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
-                    )}
-                    <Folder className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>{folderName}</span>
-                  </button>
-
-                  {!isCollapsed &&
-                    folderFiles.map((file) => {
-                      const active = file.id === activeFileId;
-                      return (
-                        <button
-                          key={file.id}
-                          type="button"
-                          onClick={() => handleOpenFile(file.id)}
-                          className={`w-full pl-8 pr-3 py-1.5 flex items-center gap-2 text-left transition-colors ${
-                            active
-                              ? 'bg-indigo-600/20 text-indigo-200 font-medium'
-                              : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
-                          }`}
-                        >
-                          <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span className="truncate">
-                            {file.path.slice(folderName.length + 1)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                </div>
-              );
-            })}
-
-            {groupedTree.rootFiles.map((file) => {
-              const active = file.id === activeFileId;
-              return (
-                <button
-                  key={file.id}
-                  type="button"
-                  onClick={() => handleOpenFile(file.id)}
-                  className={`w-full px-3 py-1.5 flex items-center gap-2 text-left transition-colors ${
-                    active
-                      ? 'bg-indigo-600/20 text-indigo-200 font-medium'
-                      : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
-                  }`}
-                >
-                  <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">{file.path}</span>
-                </button>
-              );
-            })}
+            {treeNodes.map((node) => renderTreeNode(node, 0))}
           </div>
         </aside>
 
