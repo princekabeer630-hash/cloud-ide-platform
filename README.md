@@ -1,20 +1,22 @@
-# ForgeCloud IDE — Distributed Cloud IDE & Sandboxed Code Execution Platform
+# ForgeCloud IDE
 
-A browser-based Cloud IDE and sandboxed code execution platform built as **Project 2** for the Zaalima Development internship program. Designed with a clean multi-page SaaS frontend and modular architecture so contributors and reviewers can navigate features clearly.
+A multi-page SaaS Cloud IDE platform built with **React**, **Vite**, **Tailwind CSS**, **Lucide Icons**, and **Monaco Editor**, featuring persistent workspace management, multi-file editing, and sandbox runtime policies.
 
-## Multi-Page SaaS Structure
+## Key Features
 
-- **Overview (`/`)**: Platform introduction, core sandboxing pillars, and quick navigation.
-- **Workspaces (`/workspaces`)**: Create workspaces from language runtime templates (Node.js, Python, C++) and inspect resource allocations.
-- **IDE Workspace (`/ide/:workspaceId`)**: Dedicated workspace view with file explorer, editor area, and terminal pane (wired progressively across sprints).
-- **Sandboxes (`/sandboxes`)**: Container resource quotas and isolation policies (`cgroups`, Linux namespaces, `seccomp`, and network boundaries).
+- **Dark SaaS Overview (`/`)**: High-contrast dashboard highlighting browser-based editing, isolated sandboxes, persistent storage, and active workspaces.
+- **Workspace Management (`/workspaces`)**: Create workspaces from runtime templates (`Node.js REST API`, `Python Data & Scripts`, `C++20 Systems Sandbox`), filter by status or search query, toggle `Running`/`Stopped` state, delete workspaces, and view activity logs with `localStorage` persistence.
+- **Multi-File IDE Studio (`/ide/:workspaceId`)**: Collapsible folder/file tree explorer, new file creation, multi-tab switching with unsaved ("dirty") indicators, `Ctrl+S` / button saving to `localStorage`, template reset, and simulated sandbox console output.
+- **Container Sandboxes (`/sandboxes`)**: Configure kernel isolation and idle auto-suspend policies, inspect runtime container specs, and run health probes.
 
-## Planned Architecture & Stack
+## Tech Stack
 
-- **Frontend**: React, Vite, React Router, Tailwind CSS, Lucide Icons (Monaco Editor, `xterm.js`, and WebSockets planned in upcoming stages)
-- **Backend & Sandboxing (Upcoming Weeks)**: Node.js / Express, Docker Engine API, `node-pty`, Language Server Protocol (LSP) proxying, and reverse proxy (`Nginx` / `Traefik`)
+- **Frontend**: React, Vite, React Router DOM
+- **Styling & Icons**: Tailwind CSS, PostCSS, Lucide React
+- **Code Editor**: `@monaco-editor/react`
+- **State Persistence**: Browser `localStorage`
 
-## Getting Started (Frontend — Day 1)
+## Getting Started
 
 ```bash
 cd client
