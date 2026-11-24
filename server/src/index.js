@@ -1,0 +1,50 @@
+// server/src/index.js
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import { connectDB } from './config/db.js';
+import templatesRouter from './routes/templates.js';
+import workspacesRouter from './routes/workspaces.js';
+import filesRouter from './routes/files.js';
+
+const app = express();
+const PORT = process.env.PORT || 4000;
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', service: 'forgecloud-server' });
+});
+
+app.use('/api/templates', templatesRouter);
+app.use('/api/workspaces', workspacesRouter);
+app.use('/api', filesRouter);
+
+// 404 fallback
+app.use((req, res) => {
+  res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });
+});
+
+// Centralized error handler
+app.use((err, req, res, _next) => {
+  console.error('[api] Error:', err);
+  if (err.name === 'ValidationError') {
+    return res.status(400).json({ error: err.message });
+  }
+  res.status(err.status || 500).json({
+    error: err.message || 'Internal server error',
+  });
+});
+
+async function start() {
+  await connectDB();
+  app.listen(PORT, () => {
+    console.log(`[api] ForgeCloud API listening on http://localhost:${PORT}`);
+  });
+}
+
+start().catch((err) => {
+  console.error('[api] Startup failed:', err.message);
+  process.exit(1);
+});

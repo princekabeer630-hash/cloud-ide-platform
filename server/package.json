@@ -9,7 +9,9 @@
     "seed": "node src/seed/seedTemplates.js"
   },
   "dependencies": {
+    "cors": "^2.8.6",
     "dotenv": "^16.4.7",
+    "express": "^5.3.0",
     "mongoose": "^8.9.0"
   }
 }

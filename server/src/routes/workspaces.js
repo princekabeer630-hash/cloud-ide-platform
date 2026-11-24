@@ -1,0 +1,155 @@
+// server/src/routes/workspaces.js
+import { Router } from 'express';
+import mongoose from 'mongoose';
+import Workspace from '../models/Workspace.js';
+import EnvironmentTemplate from '../models/EnvironmentTemplate.js';
+import FileNode from '../models/FileNode.js';
+
+const router = Router();
+
+function isValidObjectId(id) {
+  return mongoose.Types.ObjectId.isValid(id);
+}
+
+// GET /api/workspaces — List workspaces
+router.get('/', async (req, res, next) => {
+  try {
+    const query = {};
+    if (req.query.status) {
+      query.status = req.query.status;
+    }
+
+    const workspaces = await Workspace.find(query)
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    res.json({ workspaces });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/workspaces — Create a workspace and seed its starter FileNodes from a template
+router.post('/', async (req, res, next) => {
+  try {
+    const { name, templateSlug } = req.body;
+
+    if (!name || !name.trim()) {
+      return res.status(400).json({ error: 'Workspace name is required' });
+    }
+
+    let template = null;
+    if (templateSlug) {
+      template = await EnvironmentTemplate.findOne({
+        slug: templateSlug,
+        isActive: true,
+      }).lean();
+
+      if (!template) {
+        return res.status(404).json({ error: `Template '${templateSlug}' not found` });
+      }
+    }
+
+    const workspace = await Workspace.create({
+      name: name.trim(),
+      templateSlug: template ? template.slug : 'custom',
+      runtime: template ? template.runtime : (req.body.runtime || 'node'),
+      status: 'ready',
+      resources: template?.defaultResources || undefined,
+    });
+
+    let createdFiles = [];
+    if (template?.starterFiles?.length) {
+      const starterDocs = template.starterFiles.map((file) => ({
+        workspaceId: workspace._id,
+        path: file.path,
+        name: file.name || file.path.split('/').pop(),
+        language: file.language || 'plaintext',
+        content: file.content ?? '',
+        isDirty: false,
+      }));
+      createdFiles = await FileNode.insertMany(starterDocs);
+    }
+
+    res.status(201).json({
+      workspace,
+      files: createdFiles,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/workspaces/:id — Get workspace details and its file tree nodes
+router.get('/:id', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid workspace ID' });
+    }
+
+    const workspace = await Workspace.findById(req.params.id).lean();
+    if (!workspace) {
+      return res.status(404).json({ error: 'Workspace not found' });
+    }
+
+    const files = await FileNode.find({ workspaceId: workspace._id })
+      .sort({ path: 1 })
+      .lean();
+
+    res.json({ workspace, files });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/workspaces/:id — Update workspace metadata, active file, or sandbox status
+router.patch('/:id', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid workspace ID' });
+    }
+
+    const allowedFields = ['name', 'status', 'activeFileId', 'openTabIds', 'resources'];
+    const updates = {};
+    for (const key of allowedFields) {
+      if (req.body[key] !== undefined) {
+        updates[key] = req.body[key];
+      }
+    }
+
+    const workspace = await Workspace.findByIdAndUpdate(
+      req.params.id,
+      { $set: updates },
+      { new: true, runValidators: true }
+    ).lean();
+
+    if (!workspace) {
+      return res.status(404).json({ error: 'Workspace not found' });
+    }
+
+    res.json({ workspace });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/workspaces/:id — Delete workspace and its file nodes
+router.delete('/:id', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid workspace ID' });
+    }
+
+    const workspace = await Workspace.findByIdAndDelete(req.params.id).lean();
+    if (!workspace) {
+      return res.status(404).json({ error: 'Workspace not found' });
+    }
+
+    await FileNode.deleteMany({ workspaceId: workspace._id });
+    res.json({ deleted: true, id: req.params.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;
