@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+// src/pages/IdeWorkspacePage.jsx
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import {
   ArrowLeft,
@@ -11,31 +12,14 @@ import {
   Folder,
   FolderOpen,
   Play,
-  RotateCcw,
   Save,
-  Terminal,
   Trash2,
 } from 'lucide-react';
 import EditorTabs from '../components/EditorTabs';
-import { INITIAL_WORKSPACES } from '../data/mockWorkspaces';
+import { TerminalPane } from '../components/TerminalPane';
+import { api } from '../services/api';
 
-const WORKSPACES_STORAGE_KEY = 'forgecloud_workspaces_list_v1';
-const STORAGE_PREFIX = 'forgecloud_workspace_files_v1_';
-
-function loadAllWorkspaces() {
-  try {
-    const saved = localStorage.getItem(WORKSPACES_STORAGE_KEY);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // Fallback to initial fixtures on parse/storage error
-  }
-  return INITIAL_WORKSPACES;
-}
-
-function inferLanguage(filePath) {
+function inferLanguage(filePath = '') {
   const ext = filePath.split('.').pop()?.toLowerCase();
   const map = {
     js: 'javascript',
@@ -55,11 +39,17 @@ function inferLanguage(filePath) {
   return map[ext] || 'plaintext';
 }
 
+function getFilePath(file) {
+  if (file.path) return file.path;
+  return file.folder ? `${file.folder}/${file.name}` : file.name;
+}
+
 function buildNestedTree(files) {
   const root = { type: 'folder', name: 'root', path: '', children: {} };
 
   files.forEach((file) => {
-    const parts = file.path.split('/').filter(Boolean);
+    const fullPath = getFilePath(file);
+    const parts = fullPath.split('/').filter(Boolean);
     let current = root;
 
     parts.forEach((part, index) => {
@@ -94,64 +84,86 @@ function buildNestedTree(files) {
 
 export default function IdeWorkspacePage() {
   const { workspaceId } = useParams();
+  const navigate = useNavigate();
 
-  const workspace = useMemo(() => {
-    const allWorkspaces = loadAllWorkspaces();
-    return (
-      allWorkspaces.find((ws) => ws.id === workspaceId) ||
-      allWorkspaces[0] ||
-      INITIAL_WORKSPACES[0]
-    );
-  }, [workspaceId]);
-
-  const storageKey = `${STORAGE_PREFIX}${workspace.id}`;
-
-  const [files, setFiles] = useState(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // Fallback to workspace files if localStorage fails
-    }
-    return workspace.files || [];
-  });
-
-  const [openTabIds, setOpenTabIds] = useState(() =>
-    files.slice(0, 2).map((f) => f.id)
-  );
-  const [activeFileId, setActiveFileId] = useState(() => files[0]?.id || null);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [workspace, setWorkspace] = useState(null);
+  const [files, setFiles] = useState([]);
+  const [openTabIds, setOpenTabIds] = useState([]);
+  const [activeFileId, setActiveFileId] = useState(null);
   const [dirtyFileIds, setDirtyFileIds] = useState([]);
   const [collapsedFolders, setCollapsedFolders] = useState({});
   const [isCreatingFile, setIsCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
-  const [consoleLogs, setConsoleLogs] = useState([
-    `[sandbox:${workspace.id}] Container ready (${workspace.runtime} • ${workspace.cpu} / ${workspace.memory})`,
-  ]);
+  const [fileError, setFileError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const loadWorkspace = useCallback(
+    async (targetId) => {
+      setLoading(true);
+      try {
+        const wsRes = await api.getWorkspaces();
+        const wsList = Array.isArray(wsRes) ? wsRes : wsRes?.workspaces || [];
+        setWorkspaces(wsList);
+
+        const resolvedId =
+          targetId && wsList.some((w) => w._id === targetId)
+            ? targetId
+            : wsList[0]?._id;
+
+        if (!resolvedId) {
+          setWorkspace(null);
+          setFiles([]);
+          return;
+        }
+
+        if (resolvedId !== workspaceId) {
+          navigate(`/ide/${resolvedId}`, { replace: true });
+        }
+
+        const { workspace: wsDoc, files: wsFiles = [] } =
+          await api.getWorkspace(resolvedId);
+
+        const normalizedFiles = wsFiles.map((f) => ({
+          ...f,
+          id: f._id,
+          path: getFilePath(f),
+        }));
+
+        setWorkspace(wsDoc);
+        setFiles(normalizedFiles);
+
+        const initialActiveId =
+          wsDoc.activeFileId &&
+          normalizedFiles.some((f) => f.id === wsDoc.activeFileId)
+            ? wsDoc.activeFileId
+            : normalizedFiles[0]?.id || null;
+
+        setOpenTabIds(
+          initialActiveId
+            ? [
+                initialActiveId,
+                ...normalizedFiles
+                  .filter((f) => f.id !== initialActiveId)
+                  .slice(0, 1)
+                  .map((f) => f.id),
+              ]
+            : []
+        );
+        setActiveFileId(initialActiveId);
+        setDirtyFileIds([]);
+        setFileError('');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [workspaceId, navigate]
+  );
 
   useEffect(() => {
-    let loadedFiles = workspace.files || [];
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          loadedFiles = parsed;
-        }
-      }
-    } catch {
-      // Ignore storage parse errors
-    }
-    setFiles(loadedFiles);
-    setOpenTabIds(loadedFiles.slice(0, 2).map((f) => f.id));
-    setActiveFileId(loadedFiles[0]?.id || null);
-    setDirtyFileIds([]);
-    setConsoleLogs([
-      `[sandbox:${workspace.id}] Container ready (${workspace.runtime} • ${workspace.cpu} / ${workspace.memory})`,
-    ]);
-  }, [workspace, storageKey]);
+    loadWorkspace(workspaceId);
+  }, [workspaceId, loadWorkspace]);
 
   const activeFile = useMemo(
     () => files.find((f) => f.id === activeFileId) || null,
@@ -168,56 +180,16 @@ export default function IdeWorkspacePage() {
 
   const treeNodes = useMemo(() => buildNestedTree(files), [files]);
 
-  const syncWorkspaceRecord = (nextFiles) => {
-    try {
-      const allWorkspaces = loadAllWorkspaces();
-      const updatedList = allWorkspaces.map((item) =>
-        item.id === workspace.id
-          ? {
-              ...item,
-              files: nextFiles,
-              fileCount: nextFiles.length,
-              updatedAt: 'Just now',
-            }
-          : item
-      );
-      localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(updatedList));
-    } catch {
-      // Ignore storage write errors
-    }
-  };
-
-  const persistFiles = (nextFiles, nextDirtyIds = dirtyFileIds) => {
-    localStorage.setItem(storageKey, JSON.stringify(nextFiles));
-    syncWorkspaceRecord(nextFiles);
-    setDirtyFileIds(nextDirtyIds);
-  };
-
-  const handleSaveAll = () => {
-    persistFiles(files, []);
-    const time = new Date().toLocaleTimeString();
-    setConsoleLogs((prev) => [
-      ...prev,
-      `[${time}] Saved workspace state to localStorage (${files.length} files synced).`,
-    ]);
-  };
-
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSaveAll();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  });
-
-  const handleOpenFile = (fileId) => {
+  const handleOpenFile = async (fileId) => {
     if (!openTabIds.includes(fileId)) {
       setOpenTabIds((prev) => [...prev, fileId]);
     }
     setActiveFileId(fileId);
+    if (workspace?._id) {
+      await api
+        .updateWorkspace(workspace._id, { activeFileId: fileId })
+        .catch(() => {});
+    }
   };
 
   const handleCloseTab = (fileId) => {
@@ -241,24 +213,45 @@ export default function IdeWorkspacePage() {
     );
   };
 
-  const handleResetWorkspace = () => {
-    const defaultFiles = workspace.files || [];
-    localStorage.removeItem(storageKey);
-    syncWorkspaceRecord(defaultFiles);
-    setFiles(defaultFiles);
-    setOpenTabIds(defaultFiles.slice(0, 2).map((f) => f.id));
-    setActiveFileId(defaultFiles[0]?.id || null);
-    setDirtyFileIds([]);
-    setConsoleLogs((prev) => [
-      ...prev,
-      `[reset] Restored default template files for ${workspace.name}.`,
-    ]);
-  };
+  const handleSaveAll = useCallback(async () => {
+    if (dirtyFileIds.length === 0 && !activeFile) return;
+    setSaving(true);
+    try {
+      const toSave =
+        dirtyFileIds.length > 0
+          ? files.filter((f) => dirtyFileIds.includes(f.id))
+          : activeFile
+          ? [activeFile]
+          : [];
 
-  const handleCreateFile = (e) => {
+      await Promise.all(
+        toSave.map((f) =>
+          api.updateFile(f._id, { content: f.content, isDirty: false })
+        )
+      );
+      setDirtyFileIds([]);
+    } finally {
+      setSaving(false);
+    }
+  }, [dirtyFileIds, files, activeFile]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveAll();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleSaveAll]);
+
+  const handleCreateFile = async (e) => {
     e.preventDefault();
     const cleaned = newFilePath.trim().replace(/^\/+/, '');
-    if (!cleaned) return;
+    if (!cleaned || !workspace?._id) return;
+
+    setFileError('');
 
     const existing = files.find((f) => f.path === cleaned);
     if (existing) {
@@ -268,47 +261,43 @@ export default function IdeWorkspacePage() {
       return;
     }
 
-    const now = new Date().toISOString();
-    const created = {
-      id: `file-${Date.now()}`,
-      path: cleaned,
-      language: inferLanguage(cleaned),
-      content: `// ${cleaned}\n`,
-      updatedAt: now,
-    };
+    try {
+      const res = await api.createFile(workspace._id, {
+        path: cleaned,
+        name: cleaned.split('/').pop(),
+        language: inferLanguage(cleaned),
+        content: '',
+      });
+      const created = res.file || res;
+      const normalized = {
+        ...created,
+        id: created._id || created.id,
+        path: getFilePath(created),
+      };
 
-    const nextFiles = [...files, created];
-    setFiles(nextFiles);
-    persistFiles(nextFiles);
-    setOpenTabIds((prev) => [...prev, created.id]);
-    setActiveFileId(created.id);
-    setNewFilePath('');
-    setIsCreatingFile(false);
+      setFiles((prev) => [...prev, normalized]);
+      setOpenTabIds((prev) => [...prev, normalized.id]);
+      setActiveFileId(normalized.id);
+      setNewFilePath('');
+      setIsCreatingFile(false);
+    } catch (err) {
+      setFileError(err.message || 'Could not create file.');
+    }
   };
 
-  const handleDeleteFile = (fileId) => {
+  const handleDeleteFile = async (fileId) => {
     if (files.length <= 1) return;
+    await api.deleteFile(fileId);
     const nextFiles = files.filter((f) => f.id !== fileId);
     const nextTabs = openTabIds.filter((id) => id !== fileId);
     const nextDirty = dirtyFileIds.filter((id) => id !== fileId);
 
     setFiles(nextFiles);
     setOpenTabIds(nextTabs);
+    setDirtyFileIds(nextDirty);
     if (activeFileId === fileId) {
       setActiveFileId(nextTabs[nextTabs.length - 1] || nextFiles[0]?.id || null);
     }
-    persistFiles(nextFiles, nextDirty);
-  };
-
-  const handleRunActiveFile = () => {
-    if (!activeFile) return;
-    handleSaveAll();
-    const time = new Date().toLocaleTimeString();
-    setConsoleLogs((prev) => [
-      ...prev,
-      `[${time}] $ sandbox-exec --container=${workspace.id} ${activeFile.path}`,
-      `[stdout] Executed ${activeFile.path} (${activeFile.content.split('\n').length} lines) — Exit code 0`,
-    ]);
   };
 
   const renderTreeNode = (node, depth = 0) => {
@@ -391,6 +380,28 @@ export default function IdeWorkspacePage() {
     );
   };
 
+  if (loading) {
+    return (
+      <div className="h-[calc(100vh-4rem)] flex items-center justify-center bg-slate-950 text-sm text-slate-400">
+        Loading workspace environment...
+      </div>
+    );
+  }
+
+  if (!workspace) {
+    return (
+      <div className="h-[calc(100vh-4rem)] flex flex-col items-center justify-center gap-4 bg-slate-950 text-slate-300">
+        <p className="text-sm">No workspace available yet.</p>
+        <Link
+          to="/workspaces"
+          className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white"
+        >
+          Create Your First Workspace
+        </Link>
+      </div>
+    );
+  }
+
   return (
     <div className="h-[calc(100vh-4rem)] flex flex-col bg-slate-950 text-slate-100">
       <div className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between gap-4">
@@ -403,9 +414,19 @@ export default function IdeWorkspacePage() {
             Workspaces
           </Link>
           <span className="text-slate-700">/</span>
-          <span className="font-semibold text-sm text-white truncate">
-            {workspace.name}
-          </span>
+
+          <select
+            value={workspace._id}
+            onChange={(e) => navigate(`/ide/${e.target.value}`)}
+            className="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1 text-xs font-semibold text-white focus:border-indigo-500 focus:outline-none"
+          >
+            {workspaces.map((ws) => (
+              <option key={ws._id} value={ws._id}>
+                {ws.name}
+              </option>
+            ))}
+          </select>
+
           <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 text-xs">
             <Cpu className="w-3 h-3" />
             {workspace.runtime}
@@ -415,31 +436,25 @@ export default function IdeWorkspacePage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={handleResetWorkspace}
-            title="Reset to template defaults"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+            onClick={handleSaveAll}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition-colors"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset
+            <Save className="w-3.5 h-3.5 text-indigo-400" />
+            {saving
+              ? 'Saving...'
+              : `Save${dirtyFileIds.length > 0 ? ` (${dirtyFileIds.length})` : ''}`}
           </button>
 
           <button
             type="button"
             onClick={handleSaveAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition-colors"
-          >
-            <Save className="w-3.5 h-3.5 text-indigo-400" />
-            Save{dirtyFileIds.length > 0 ? ` (${dirtyFileIds.length})` : ''}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleRunActiveFile}
             disabled={!activeFile}
+            title="Save before running in terminal below"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors"
           >
             <Play className="w-3.5 h-3.5" />
-            Run File
+            Sync & Ready
           </button>
         </div>
       </div>
@@ -452,7 +467,10 @@ export default function IdeWorkspacePage() {
             </span>
             <button
               type="button"
-              onClick={() => setIsCreatingFile((v) => !v)}
+              onClick={() => {
+                setFileError('');
+                setIsCreatingFile((v) => !v);
+              }}
               title="New File"
               className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
             >
@@ -463,16 +481,22 @@ export default function IdeWorkspacePage() {
           {isCreatingFile && (
             <form
               onSubmit={handleCreateFile}
-              className="p-2 border-b border-slate-800 bg-slate-950"
+              className="p-2 border-b border-slate-800 bg-slate-950 space-y-1.5"
             >
               <input
                 type="text"
                 value={newFilePath}
-                onChange={(e) => setNewFilePath(e.target.value)}
-                placeholder="e.g. src/utils/helpers.js"
+                onChange={(e) => {
+                  setNewFilePath(e.target.value);
+                  if (fileError) setFileError('');
+                }}
+                placeholder="e.g. src/hello.cpp"
                 autoFocus
                 className="w-full px-2 py-1 text-xs bg-slate-900 border border-slate-700 rounded text-white focus:outline-none focus:border-indigo-500"
               />
+              {fileError && (
+                <p className="text-[11px] text-rose-400 leading-tight">{fileError}</p>
+              )}
             </form>
           )}
 
@@ -514,31 +538,11 @@ export default function IdeWorkspacePage() {
             )}
           </div>
 
-          <div className="h-40 bg-slate-950 border-t border-slate-800 flex flex-col shrink-0">
-            <div className="h-8 px-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                Sandbox Console Output
-              </span>
-              <button
-                type="button"
-                onClick={() => setConsoleLogs([])}
-                className="text-slate-500 hover:text-slate-300"
-              >
-                Clear
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 font-mono text-xs space-y-1 text-slate-300">
-              {consoleLogs.length === 0 ? (
-                <div className="text-slate-600">Console cleared.</div>
-              ) : (
-                consoleLogs.map((line, idx) => (
-                  <div key={idx} className="leading-relaxed">
-                    {line}
-                  </div>
-                ))
-              )}
-            </div>
+          <div className="h-52 bg-slate-950 border-t border-slate-800 flex flex-col shrink-0">
+            <TerminalPane
+              workspaceId={workspace._id}
+              runtime={workspace.runtime || 'node'}
+            />
           </div>
         </div>
       </div>
