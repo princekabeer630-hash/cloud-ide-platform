@@ -1,11 +1,13 @@
 // server/src/index.js
 import 'dotenv/config';
+import http from 'http';
 import express from 'express';
 import cors from 'cors';
 import { connectDB } from './config/db.js';
 import templatesRouter from './routes/templates.js';
 import workspacesRouter from './routes/workspaces.js';
 import filesRouter from './routes/files.js';
+import { attachTerminalWebSocket } from './ws/terminalSocket.js';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -39,8 +41,11 @@ app.use((err, req, res, _next) => {
 
 async function start() {
   await connectDB();
-  app.listen(PORT, () => {
-    console.log(`[api] ForgeCloud API listening on http://localhost:${PORT}`);
+  const server = http.createServer(app);
+  attachTerminalWebSocket(server);
+
+  server.listen(PORT, () => {
+    console.log(`[api] ForgeCloud API & PTY WebSocket listening on http://localhost:${PORT}`);
   });
 }
 
