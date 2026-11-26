@@ -1,9 +1,28 @@
-import React from 'react';
+// src/pages/HomePage.jsx
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Cpu, ShieldCheck, Terminal, Zap } from 'lucide-react';
 import { INITIAL_WORKSPACES } from '../data/mockWorkspaces';
+import { api } from '../services/api';
 
 export default function HomePage() {
+  const [workspaces, setWorkspaces] = useState(INITIAL_WORKSPACES);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getWorkspaces()
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res) ? res : res?.workspaces || [];
+        if (list.length > 0) setWorkspaces(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const highlights = [
     {
       title: 'Instant Browser IDE',
@@ -18,12 +37,14 @@ export default function HomePage() {
       accent: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
     },
     {
-      title: 'Fast Local Persistence',
-      desc: 'Keep your workspace files and edits saved automatically while iterating on your platform.',
+      title: 'Fast Backend Persistence',
+      desc: 'Keep your workspace files and edits saved in MongoDB while running live Docker shells.',
       icon: Zap,
       accent: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20',
     },
   ];
+
+  const primaryWorkspaceId = workspaces[0]?._id || workspaces[0]?.id || '';
 
   return (
     <div className="relative min-h-full bg-slate-950 text-slate-100 overflow-hidden">
@@ -49,7 +70,7 @@ export default function HomePage() {
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <Link
-              to="/ide/ws-node-101"
+              to={primaryWorkspaceId ? `/ide/${primaryWorkspaceId}` : '/ide'}
               className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-950/60 hover:from-indigo-500 hover:to-indigo-400 transition-all"
             >
               <span>Launch IDE Studio</span>
@@ -90,42 +111,46 @@ export default function HomePage() {
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
-            {INITIAL_WORKSPACES.map((ws) => (
-              <div
-                key={ws.id}
-                className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 flex items-center justify-between gap-4 transition-all duration-200 hover:border-indigo-500/40 hover:bg-slate-900"
-              >
-                <div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono text-sm font-semibold text-white">{ws.name}</span>
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                        ws.status === 'Running'
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          ws.status === 'Running' ? 'bg-emerald-400' : 'bg-amber-400'
-                        }`}
-                      />
-                      {ws.status}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-xs text-slate-400">
-                    {ws.runtime} • {ws.cpu} • {ws.memory} • Updated {ws.updatedAt}
-                  </p>
-                </div>
-
-                <Link
-                  to={`/ide/${ws.id}`}
-                  className="shrink-0 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-colors"
+            {workspaces.slice(0, 4).map((ws) => {
+              const wsId = ws._id || ws.id;
+              const status = ws.status || 'Running';
+              return (
+                <div
+                  key={wsId}
+                  className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 flex items-center justify-between gap-4 transition-all duration-200 hover:border-indigo-500/40 hover:bg-slate-900"
                 >
-                  Open Editor
-                </Link>
-              </div>
-            ))}
+                  <div>
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono text-sm font-semibold text-white">{ws.name}</span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                          status === 'Running'
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                            : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            status === 'Running' ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                        />
+                        {status}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-400">
+                      {ws.runtime} {ws.cpu ? `• ${ws.cpu}` : ''} {ws.memory ? `• ${ws.memory}` : ''}
+                    </p>
+                  </div>
+
+                  <Link
+                    to={`/ide/${wsId}`}
+                    className="shrink-0 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-colors"
+                  >
+                    Open Editor
+                  </Link>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>

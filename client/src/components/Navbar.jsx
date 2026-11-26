@@ -1,3 +1,4 @@
+// src/components/Navbar.jsx
 import React from 'react';
 import { NavLink, Link } from 'react-router-dom';
 import { Boxes, Code2, FolderGit2, Layers, Sparkles } from 'lucide-react';
@@ -5,7 +6,7 @@ import { Boxes, Code2, FolderGit2, Layers, Sparkles } from 'lucide-react';
 const navItems = [
   { to: '/', label: 'Overview', icon: Layers, end: true },
   { to: '/workspaces', label: 'Workspaces', icon: FolderGit2 },
-  { to: '/ide/ws-node-101', label: 'IDE Studio', icon: Code2 },
+  { to: '/ide', label: 'IDE Studio', icon: Code2 },
   { to: '/sandboxes', label: 'Sandboxes', icon: Boxes },
 ];
 
