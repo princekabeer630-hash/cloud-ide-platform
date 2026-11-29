@@ -19,6 +19,8 @@ import EditorTabs from '../components/EditorTabs';
 import { TerminalPane } from '../components/TerminalPane';
 import { api } from '../services/api';
 
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+
 function inferLanguage(filePath = '') {
   const ext = filePath.split('.').pop()?.toLowerCase();
   const map = {
@@ -29,6 +31,7 @@ function inferLanguage(filePath = '') {
     py: 'python',
     cpp: 'cpp',
     cc: 'cpp',
+    cxx: 'cpp',
     h: 'cpp',
     json: 'json',
     md: 'markdown',
@@ -82,6 +85,36 @@ function buildNestedTree(files) {
   return sortLevel(root.children);
 }
 
+function buildRunCommand(activeFile, runtime = '') {
+  const rawPath = (activeFile?.path || activeFile?.name || 'src/main.cpp')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^workspace\//, '');
+  const containerPath = `/workspace/${rawPath}`;
+  const ext = rawPath.split('.').pop()?.toLowerCase();
+  const normalizedRuntime = String(runtime || '').toLowerCase();
+
+  if (
+    ext === 'cpp' ||
+    ext === 'cc' ||
+    ext === 'cxx' ||
+    normalizedRuntime === 'cpp'
+  ) {
+    return `cd /workspace && g++ -std=c++20 -O2 "${containerPath}" -o /tmp/a.out && /tmp/a.out\r`;
+  }
+  if (ext === 'c') {
+    return `cd /workspace && gcc -O2 "${containerPath}" -o /tmp/a.out && /tmp/a.out\r`;
+  }
+  if (ext === 'py' || normalizedRuntime === 'python') {
+    return `cd /workspace && python3 "${containerPath}"\r`;
+  }
+  if (ext === 'js' || ext === 'mjs' || normalizedRuntime === 'node') {
+    return `cd /workspace && node "${containerPath}"\r`;
+  }
+
+  return `cd /workspace && ls -la\r`;
+}
+
 export default function IdeWorkspacePage() {
   const { workspaceId } = useParams();
   const navigate = useNavigate();
@@ -97,7 +130,32 @@ export default function IdeWorkspacePage() {
   const [newFilePath, setNewFilePath] = useState('');
   const [fileError, setFileError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [runSignal, setRunSignal] = useState(null);
+
+  const syncWorkspaceToContainer = useCallback(
+    async (targetWsId = workspace?._id) => {
+      if (!targetWsId) return null;
+
+      if (typeof api.syncWorkspace === 'function') {
+        return api.syncWorkspace(targetWsId);
+      }
+
+      const res = await fetch(`${API_BASE}/api/workspaces/${targetWsId}/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to sync workspace files to sandbox');
+      }
+
+      return res.json();
+    },
+    [workspace?._id]
+  );
 
   const loadWorkspace = useCallback(
     async (targetId) => {
@@ -213,33 +271,67 @@ export default function IdeWorkspacePage() {
     );
   };
 
-  const handleSaveAll = useCallback(async () => {
-    if (dirtyFileIds.length === 0 && !activeFile) return;
-    setSaving(true);
-    try {
-      const toSave =
-        dirtyFileIds.length > 0
-          ? files.filter((f) => dirtyFileIds.includes(f.id))
-          : activeFile
-          ? [activeFile]
-          : [];
+  const handleSaveAll = useCallback(
+    async ({ syncAfter = true } = {}) => {
+      if (!workspace?._id) return;
+      if (dirtyFileIds.length === 0 && !activeFile && !syncAfter) return;
 
-      await Promise.all(
-        toSave.map((f) =>
-          api.updateFile(f._id, { content: f.content, isDirty: false })
-        )
-      );
-      setDirtyFileIds([]);
+      setSaving(true);
+      setFileError('');
+      try {
+        const toSave =
+          dirtyFileIds.length > 0
+            ? files.filter((f) => dirtyFileIds.includes(f.id))
+            : [];
+
+        if (toSave.length > 0) {
+          await Promise.all(
+            toSave.map((f) =>
+              api.updateFile(f._id, { content: f.content, isDirty: false })
+            )
+          );
+          setDirtyFileIds([]);
+        }
+
+        if (syncAfter) {
+          await syncWorkspaceToContainer(workspace._id);
+        }
+      } catch (err) {
+        setFileError(err.message || 'Failed to save or sync workspace files.');
+        throw err;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [workspace?._id, dirtyFileIds, activeFile, files, syncWorkspaceToContainer]
+  );
+
+  const handleRunCode = useCallback(async () => {
+    if (!activeFile || !workspace?._id || running) return;
+
+    setRunning(true);
+    setFileError('');
+    try {
+      await handleSaveAll({ syncAfter: false });
+      await syncWorkspaceToContainer(workspace._id);
+
+      const command = buildRunCommand(activeFile, workspace.runtime);
+      setRunSignal({
+        id: Date.now(),
+        command,
+      });
+    } catch (err) {
+      setFileError(err.message || 'Could not prepare or run file in sandbox.');
     } finally {
-      setSaving(false);
+      setRunning(false);
     }
-  }, [dirtyFileIds, files, activeFile]);
+  }, [activeFile, workspace?._id, workspace?.runtime, running, handleSaveAll, syncWorkspaceToContainer]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSaveAll();
+        handleSaveAll({ syncAfter: true }).catch(() => {});
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -280,6 +372,8 @@ export default function IdeWorkspacePage() {
       setActiveFileId(normalized.id);
       setNewFilePath('');
       setIsCreatingFile(false);
+
+      await syncWorkspaceToContainer(workspace._id).catch(() => {});
     } catch (err) {
       setFileError(err.message || 'Could not create file.');
     }
@@ -297,6 +391,10 @@ export default function IdeWorkspacePage() {
     setDirtyFileIds(nextDirty);
     if (activeFileId === fileId) {
       setActiveFileId(nextTabs[nextTabs.length - 1] || nextFiles[0]?.id || null);
+    }
+
+    if (workspace?._id) {
+      await syncWorkspaceToContainer(workspace._id).catch(() => {});
     }
   };
 
@@ -436,7 +534,7 @@ export default function IdeWorkspacePage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={handleSaveAll}
+            onClick={() => handleSaveAll({ syncAfter: true }).catch(() => {})}
             disabled={saving}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition-colors"
           >
@@ -448,13 +546,13 @@ export default function IdeWorkspacePage() {
 
           <button
             type="button"
-            onClick={handleSaveAll}
-            disabled={!activeFile}
-            title="Save before running in terminal below"
+            onClick={handleRunCode}
+            disabled={!activeFile || running || saving}
+            title="Save, sync files to sandbox, and run active file"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors"
           >
             <Play className="w-3.5 h-3.5" />
-            Sync & Ready
+            {running ? 'Running...' : 'Run'}
           </button>
         </div>
       </div>
@@ -542,6 +640,7 @@ export default function IdeWorkspacePage() {
             <TerminalPane
               workspaceId={workspace._id}
               runtime={workspace.runtime || 'node'}
+              runSignal={runSignal}
             />
           </div>
         </div>
