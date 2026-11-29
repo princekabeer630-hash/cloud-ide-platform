@@ -5,11 +5,16 @@ import '@xterm/xterm/css/xterm.css';
 
 const WS_BASE = import.meta.env.VITE_WS_URL || 'ws://localhost:4000/ws/terminal';
 
-export function TerminalPane({ workspaceId, runtime = 'node' }) {
+export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }) {
   const containerRef = useRef(null);
+  const socketRef = useRef(null);
+  const sendInputRef = useRef(null);
+  const pendingRunCommandRef = useRef(null);
 
   useEffect(() => {
     if (!containerRef.current || !workspaceId) return;
+
+    const hostEl = containerRef.current;
 
     const term = new Terminal({
       cursorBlink: true,
@@ -19,7 +24,7 @@ export function TerminalPane({ workspaceId, runtime = 'node' }) {
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
-    term.open(containerRef.current);
+    term.open(hostEl);
     fitAddon.fit();
 
     const params = new URLSearchParams({
@@ -30,9 +35,63 @@ export function TerminalPane({ workspaceId, runtime = 'node' }) {
     });
 
     const socket = new WebSocket(`${WS_BASE}?${params.toString()}`);
+    socketRef.current = socket;
+
+    const sendInput = (data) => {
+      if (data && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'input', data }));
+      }
+    };
+    sendInputRef.current = sendInput;
+
+    // Handle Ctrl+V (Windows/Linux) and Cmd+V (macOS) cleanly
+    term.attachCustomKeyEventHandler((event) => {
+      const isPasteShortcut =
+        event.type === 'keydown' &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'v';
+
+      if (!isPasteShortcut) {
+        return true;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (navigator.clipboard?.readText) {
+        navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text) {
+              sendInput(text);
+            }
+          })
+          .catch(() => {
+            // Fall back to native paste event if clipboard permission is denied
+          });
+      }
+
+      return false;
+    });
+
+    // Fallback for right-click -> Paste or browsers restricting async clipboard reads
+    const handleNativePaste = (event) => {
+      const text = event.clipboardData?.getData('text/plain');
+      if (text) {
+        event.preventDefault();
+        sendInput(text);
+      }
+    };
+    hostEl.addEventListener('paste', handleNativePaste);
 
     socket.onopen = () => {
       socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      if (pendingRunCommandRef.current) {
+        const queuedCmd = pendingRunCommandRef.current;
+        pendingRunCommandRef.current = null;
+        sendInput(queuedCmd);
+      }
     };
 
     socket.onmessage = (event) => {
@@ -53,9 +112,7 @@ export function TerminalPane({ workspaceId, runtime = 'node' }) {
     };
 
     const onDataSub = term.onData((data) => {
-      if (socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'input', data }));
-      }
+      sendInput(data);
     });
 
     const resizeObserver = new ResizeObserver(() => {
@@ -64,15 +121,33 @@ export function TerminalPane({ workspaceId, runtime = 'node' }) {
         socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
       }
     });
-    resizeObserver.observe(containerRef.current);
+    resizeObserver.observe(hostEl);
 
     return () => {
+      hostEl.removeEventListener('paste', handleNativePaste);
       resizeObserver.disconnect();
       onDataSub.dispose();
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
+      if (sendInputRef.current === sendInput) {
+        sendInputRef.current = null;
+      }
       socket.close();
       term.dispose();
     };
   }, [workspaceId, runtime]);
+
+  // Execute run command sent from IdeWorkspacePage's Run button
+  useEffect(() => {
+    if (!runSignal?.command) return;
+    const sock = socketRef.current;
+    if (sock && sock.readyState === WebSocket.OPEN && sendInputRef.current) {
+      sendInputRef.current(runSignal.command);
+    } else {
+      pendingRunCommandRef.current = runSignal.command;
+    }
+  }, [runSignal]);
 
   return (
     <div className="terminal-pane">
