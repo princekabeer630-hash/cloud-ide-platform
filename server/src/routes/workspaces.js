@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import Workspace from '../models/Workspace.js';
 import EnvironmentTemplate from '../models/EnvironmentTemplate.js';
 import FileNode from '../models/FileNode.js';
+import { syncWorkspaceFiles } from '../services/sandboxManager.js';
 
 const router = Router();
 
@@ -133,6 +134,34 @@ router.get('/:id', async (req, res, next) => {
       .lean();
 
     res.json({ workspace, files });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/workspaces/:id/sync — Sync workspace FileNode records into /workspace in the active container
+router.post('/:id/sync', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid workspace ID' });
+    }
+
+    const workspace = await Workspace.findById(req.params.id).lean();
+    if (!workspace) {
+      return res.status(404).json({ error: 'Workspace not found' });
+    }
+
+    const files = await FileNode.find({ workspaceId: workspace._id })
+      .sort({ path: 1 })
+      .lean();
+
+    const syncResult = await syncWorkspaceFiles(req.params.id, files);
+
+    res.json({
+      ok: true,
+      workspaceId: req.params.id,
+      ...syncResult,
+    });
   } catch (err) {
     next(err);
   }
