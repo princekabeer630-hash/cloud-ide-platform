@@ -11,6 +11,24 @@ function isValidObjectId(id) {
   return mongoose.Types.ObjectId.isValid(id);
 }
 
+function slugifyName(name) {
+  const base = name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || 'workspace';
+}
+
+async function generateUniqueSlug(name) {
+  const baseSlug = slugifyName(name);
+  const existing = await Workspace.exists({ slug: baseSlug });
+  if (!existing) return baseSlug;
+
+  const suffix = Math.random().toString(36).slice(2, 6);
+  return `${baseSlug}-${suffix}`;
+}
+
 // GET /api/workspaces — List workspaces
 router.get('/', async (req, res, next) => {
   try {
@@ -48,18 +66,29 @@ router.post('/', async (req, res, next) => {
       if (!template) {
         return res.status(404).json({ error: `Template '${templateSlug}' not found` });
       }
+    } else {
+      template = await EnvironmentTemplate.findOne({ isActive: true }).lean();
     }
 
+    if (!template) {
+      return res.status(400).json({
+        error: 'No active environment template found. Seed templates before creating a workspace.',
+      });
+    }
+
+    const slug = await generateUniqueSlug(name);
+
     const workspace = await Workspace.create({
+      slug,
       name: name.trim(),
-      templateSlug: template ? template.slug : 'custom',
-      runtime: template ? template.runtime : (req.body.runtime || 'node'),
-      status: 'ready',
-      resources: template?.defaultResources || undefined,
+      ownerId: req.body.ownerId || 'default-owner',
+      templateId: template._id,
+      runtime: template.runtime || req.body.runtime || 'node',
+      resourcePolicy: template.defaultResources || req.body.resourcePolicy || undefined,
     });
 
     let createdFiles = [];
-    if (template?.starterFiles?.length) {
+    if (template.starterFiles?.length) {
       const starterDocs = template.starterFiles.map((file) => ({
         workspaceId: workspace._id,
         path: file.path,
@@ -69,10 +98,17 @@ router.post('/', async (req, res, next) => {
         isDirty: false,
       }));
       createdFiles = await FileNode.insertMany(starterDocs);
+
+      await Workspace.findByIdAndUpdate(workspace._id, {
+        $set: { fileCount: createdFiles.length },
+      });
     }
 
     res.status(201).json({
-      workspace,
+      workspace: {
+        ...workspace.toObject(),
+        fileCount: createdFiles.length,
+      },
       files: createdFiles,
     });
   } catch (err) {
@@ -109,7 +145,7 @@ router.patch('/:id', async (req, res, next) => {
       return res.status(400).json({ error: 'Invalid workspace ID' });
     }
 
-    const allowedFields = ['name', 'status', 'activeFileId', 'openTabIds', 'resources'];
+    const allowedFields = ['name', 'status', 'activeFileId', 'openTabIds', 'resourcePolicy'];
     const updates = {};
     for (const key of allowedFields) {
       if (req.body[key] !== undefined) {
