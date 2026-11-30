@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { RotateCcw } from 'lucide-react';
 import '@xterm/xterm/css/xterm.css';
 
 const WS_BASE = import.meta.env.VITE_WS_URL || 'ws://localhost:4000/ws/terminal';
@@ -10,6 +11,14 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
   const socketRef = useRef(null);
   const sendInputRef = useRef(null);
   const pendingRunCommandRef = useRef(null);
+  const [sessionKey, setSessionKey] = useState(0);
+  const [isReconnecting, setIsReconnecting] = useState(false);
+
+  const handleReconnect = () => {
+    pendingRunCommandRef.current = null;
+    setIsReconnecting(true);
+    setSessionKey((prev) => prev + 1);
+  };
 
   useEffect(() => {
     if (!containerRef.current || !workspaceId) return;
@@ -86,6 +95,7 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
     hostEl.addEventListener('paste', handleNativePaste);
 
     socket.onopen = () => {
+      setIsReconnecting(false);
       socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
       if (pendingRunCommandRef.current) {
         const queuedCmd = pendingRunCommandRef.current;
@@ -109,6 +119,14 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
       } catch {
         term.write(event.data);
       }
+    };
+
+    socket.onerror = () => {
+      setIsReconnecting(false);
+    };
+
+    socket.onclose = () => {
+      setIsReconnecting(false);
     };
 
     const onDataSub = term.onData((data) => {
@@ -136,7 +154,7 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
       socket.close();
       term.dispose();
     };
-  }, [workspaceId, runtime]);
+  }, [workspaceId, runtime, sessionKey]);
 
   // Execute run command sent from IdeWorkspacePage's Run button
   useEffect(() => {
@@ -150,9 +168,21 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
   }, [runSignal]);
 
   return (
-    <div className="terminal-pane">
-      <div className="terminal-header">Interactive Sandbox Terminal ({runtime})</div>
-      <div ref={containerRef} className="terminal-canvas" style={{ height: '240px', width: '100%' }} />
+    <div className="terminal-pane flex flex-col h-full">
+      <div className="terminal-header flex items-center justify-between px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-xs text-slate-300">
+        <span>Interactive Sandbox Terminal ({runtime})</span>
+        <button
+          type="button"
+          onClick={handleReconnect}
+          disabled={isReconnecting}
+          title="Restart sandbox PTY session"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 transition-colors"
+        >
+          <RotateCcw className={`w-3 h-3 ${isReconnecting ? 'animate-spin' : ''}`} />
+          {isReconnecting ? 'Reconnecting...' : 'Reconnect Sandbox'}
+        </button>
+      </div>
+      <div ref={containerRef} className="terminal-canvas flex-1 min-h-0 w-full" />
     </div>
   );
 }
