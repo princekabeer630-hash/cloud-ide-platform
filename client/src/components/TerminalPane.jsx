@@ -6,17 +6,32 @@ import '@xterm/xterm/css/xterm.css';
 
 const WS_BASE = import.meta.env.VITE_WS_URL || 'ws://localhost:4000/ws/terminal';
 
-export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }) {
+export function TerminalPane({
+  workspaceId,
+  runtime = 'node',
+  runSignal = null,
+  onStatusChange = null,
+}) {
   const containerRef = useRef(null);
   const socketRef = useRef(null);
   const sendInputRef = useRef(null);
   const pendingRunCommandRef = useRef(null);
+  const onStatusChangeRef = useRef(onStatusChange);
   const [sessionKey, setSessionKey] = useState(0);
   const [isReconnecting, setIsReconnecting] = useState(false);
+
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
 
   const handleReconnect = () => {
     pendingRunCommandRef.current = null;
     setIsReconnecting(true);
+    onStatusChangeRef.current?.({
+      mode: 'connecting',
+      connected: false,
+      message: '',
+    });
     setSessionKey((prev) => prev + 1);
   };
 
@@ -24,6 +39,12 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
     if (!containerRef.current || !workspaceId) return;
 
     const hostEl = containerRef.current;
+
+    onStatusChangeRef.current?.({
+      mode: 'connecting',
+      connected: false,
+      message: '',
+    });
 
     const term = new Terminal({
       cursorBlink: true,
@@ -109,12 +130,22 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
         const payload = JSON.parse(event.data);
         if (payload.type === 'ready') {
           term.writeln(`\r\n[Connected sandbox mode: ${payload.mode}]\r\n`);
+          onStatusChangeRef.current?.({
+            mode: payload.mode,
+            connected: true,
+            message: '',
+          });
         } else if (payload.type === 'output') {
           term.write(payload.data);
         } else if (payload.type === 'exit') {
           term.writeln(`\r\n[Process exited with code ${payload.exitCode ?? 0}]\r\n`);
         } else if (payload.type === 'error') {
           term.writeln(`\r\n[Sandbox error: ${payload.message}]\r\n`);
+          onStatusChangeRef.current?.({
+            mode: 'error',
+            connected: false,
+            message: payload.message || 'Sandbox error occurred.',
+          });
         }
       } catch {
         term.write(event.data);
@@ -123,10 +154,19 @@ export function TerminalPane({ workspaceId, runtime = 'node', runSignal = null }
 
     socket.onerror = () => {
       setIsReconnecting(false);
+      onStatusChangeRef.current?.({
+        mode: 'error',
+        connected: false,
+        message: 'WebSocket connection error while communicating with sandbox terminal.',
+      });
     };
 
     socket.onclose = () => {
       setIsReconnecting(false);
+      onStatusChangeRef.current?.((prev) => ({
+        ...(prev || { mode: 'connecting', message: '' }),
+        connected: false,
+      }));
     };
 
     const onDataSub = term.onData((data) => {
