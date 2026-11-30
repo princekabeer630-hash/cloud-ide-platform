@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ChevronDown,
   ChevronRight,
@@ -12,8 +13,10 @@ import {
   Folder,
   FolderOpen,
   Play,
+  RefreshCw,
   Save,
   Trash2,
+  X,
 } from 'lucide-react';
 import EditorTabs from '../components/EditorTabs';
 import { TerminalPane } from '../components/TerminalPane';
@@ -133,26 +136,69 @@ export default function IdeWorkspacePage() {
   const [running, setRunning] = useState(false);
   const [loading, setLoading] = useState(true);
   const [runSignal, setRunSignal] = useState(null);
+  const [sandboxStatus, setSandboxStatus] = useState({
+    mode: 'connecting',
+    connected: false,
+    message: '',
+  });
+  const [syncBanner, setSyncBanner] = useState(null);
 
   const syncWorkspaceToContainer = useCallback(
     async (targetWsId = workspace?._id) => {
       if (!targetWsId) return null;
 
-      if (typeof api.syncWorkspace === 'function') {
-        return api.syncWorkspace(targetWsId);
+      try {
+        const data =
+          typeof api.syncWorkspace === 'function'
+            ? await api.syncWorkspace(targetWsId)
+            : await (async () => {
+                const res = await fetch(
+                  `${API_BASE}/api/workspaces/${targetWsId}/sync`,
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                  }
+                );
+
+                if (!res.ok) {
+                  const errBody = await res.json().catch(() => ({}));
+                  throw new Error(
+                    errBody.error ||
+                      errBody.message ||
+                      'Failed to sync workspace files to sandbox'
+                  );
+                }
+
+                return res.json();
+              })();
+
+        if (data && data.synced === false) {
+          setSyncBanner({
+            type: 'warning',
+            title:
+              'Workspace files saved to database, but container sync was skipped.',
+            detail:
+              data.reason === 'no-active-container'
+                ? 'No active Docker container is registered for this workspace. Start Docker Desktop and click "Reconnect Sandbox" in the terminal.'
+                : data.message ||
+                  'Sandbox container is not ready to receive workspace files.',
+          });
+          return data;
+        }
+
+        setSyncBanner(null);
+        return data;
+      } catch (err) {
+        setSyncBanner({
+          type: 'error',
+          title: 'Container file sync failed (POST /api/workspaces/:id/sync).',
+          detail:
+            err?.response?.data?.message ||
+            err?.message ||
+            'Unable to sync files into /workspace inside the sandbox.',
+        });
+        throw err;
       }
-
-      const res = await fetch(`${API_BASE}/api/workspaces/${targetWsId}/sync`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Failed to sync workspace files to sandbox');
-      }
-
-      return res.json();
     },
     [workspace?._id]
   );
@@ -160,6 +206,7 @@ export default function IdeWorkspacePage() {
   const loadWorkspace = useCallback(
     async (targetId) => {
       setLoading(true);
+      setSyncBanner(null);
       try {
         const wsRes = await api.getWorkspaces();
         const wsList = Array.isArray(wsRes) ? wsRes : wsRes?.workspaces || [];
@@ -325,7 +372,14 @@ export default function IdeWorkspacePage() {
     } finally {
       setRunning(false);
     }
-  }, [activeFile, workspace?._id, workspace?.runtime, running, handleSaveAll, syncWorkspaceToContainer]);
+  }, [
+    activeFile,
+    workspace?._id,
+    workspace?.runtime,
+    running,
+    handleSaveAll,
+    syncWorkspaceToContainer,
+  ]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -500,6 +554,11 @@ export default function IdeWorkspacePage() {
     );
   }
 
+  const showInactiveDockerBanner = sandboxStatus.mode === 'local-pty';
+  const showSandboxErrorBanner = sandboxStatus.mode === 'error';
+  const hasBanners =
+    showInactiveDockerBanner || showSandboxErrorBanner || Boolean(syncBanner);
+
   return (
     <div className="h-[calc(100vh-4rem)] flex flex-col bg-slate-950 text-slate-100">
       <div className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between gap-4">
@@ -604,6 +663,88 @@ export default function IdeWorkspacePage() {
         </aside>
 
         <div className="flex-1 flex flex-col min-w-0">
+          {hasBanners && (
+            <div className="flex flex-col gap-2 px-3 pt-2 bg-slate-950">
+              {showInactiveDockerBanner && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <div>
+                      <p className="font-medium text-amber-100">
+                        Inactive Docker Sandbox — Running in Local Shell Fallback Mode
+                      </p>
+                      <p className="mt-0.5 text-amber-200/80">
+                        No active Docker container is running for this session, so
+                        container file sync and isolated runtime execution are
+                        unavailable. Start Docker Desktop, then click{' '}
+                        <span className="font-semibold text-amber-100">
+                          Reconnect Sandbox
+                        </span>{' '}
+                        in the terminal header.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {showSandboxErrorBanner && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-3 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <div>
+                      <p className="font-medium text-rose-100">
+                        Sandbox Terminal Connection Error
+                      </p>
+                      <p className="mt-0.5 text-rose-200/85">
+                        {sandboxStatus.message ||
+                          'Failed to connect to the sandbox WebSocket terminal.'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {syncBanner && (
+                <div
+                  role="alert"
+                  className={`flex items-start justify-between gap-3 rounded-md border px-3 py-2 text-xs ${
+                    syncBanner.type === 'error'
+                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <RefreshCw
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${
+                        syncBanner.type === 'error'
+                          ? 'text-rose-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                    <div>
+                      <p className="font-medium">{syncBanner.title}</p>
+                      <p className="mt-0.5 opacity-85">{syncBanner.detail}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSyncBanner(null)}
+                    aria-label="Dismiss sync banner"
+                    className="rounded p-0.5 opacity-75 hover:opacity-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <EditorTabs
             openFiles={openFiles}
             activeFileId={activeFileId}
@@ -641,6 +782,7 @@ export default function IdeWorkspacePage() {
               workspaceId={workspace._id}
               runtime={workspace.runtime || 'node'}
               runSignal={runSignal}
+              onStatusChange={setSandboxStatus}
             />
           </div>
         </div>
