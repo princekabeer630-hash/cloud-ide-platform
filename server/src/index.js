@@ -7,6 +7,7 @@ import { connectDB } from './config/db.js';
 import templatesRouter from './routes/templates.js';
 import workspacesRouter from './routes/workspaces.js';
 import filesRouter from './routes/files.js';
+import executeRouter from './routes/execute.js';
 import { attachTerminalWebSocket } from './ws/terminalSocket.js';
 
 const app = express();
@@ -22,6 +23,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api/templates', templatesRouter);
 app.use('/api/workspaces', workspacesRouter);
 app.use('/api', filesRouter);
+app.use('/api/execute', executeRouter);
 
 // 404 fallback
 app.use((req, res) => {
