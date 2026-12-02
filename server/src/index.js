@@ -9,6 +9,7 @@ import workspacesRouter from './routes/workspaces.js';
 import filesRouter from './routes/files.js';
 import executeRouter from './routes/execute.js';
 import { attachTerminalWebSocket } from './ws/terminalSocket.js';
+import { attachLspWebSocket } from './ws/lspSocket.js';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -45,9 +46,10 @@ async function start() {
   await connectDB();
   const server = http.createServer(app);
   attachTerminalWebSocket(server);
+  attachLspWebSocket(server);
 
   server.listen(PORT, () => {
-    console.log(`[api] ForgeCloud API & PTY WebSocket listening on http://localhost:${PORT}`);
+    console.log(`[api] ForgeCloud API, PTY & LSP WebSockets listening on http://localhost:${PORT}`);
   });
 }
 
