@@ -9,10 +9,19 @@ function clampDimension(val, min, max, fallback) {
 }
 
 export function attachTerminalWebSocket(server) {
-  const wss = new WebSocketServer({ server, path: '/ws/terminal' });
+  const wss = new WebSocketServer({ noServer: true });
 
-  wss.on('connection', async (ws, req) => {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost:4000'}`);
+  server.on('upgrade', (req, socket, head) => {
+    const parsedUrl = new URL(req.url || '', `http://${req.headers.host || 'localhost:4000'}`);
+    if (parsedUrl.pathname !== '/ws/terminal') return;
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req, parsedUrl);
+    });
+  });
+
+  wss.on('connection', async (ws, req, parsedUrl) => {
+    const url = parsedUrl || new URL(req.url, `http://${req.headers.host || 'localhost:4000'}`);
     const workspaceId = url.searchParams.get('workspaceId') || 'default-ws';
     const runtime = url.searchParams.get('runtime') || 'node';
     const cols = clampDimension(url.searchParams.get('cols'), 20, 300, 80);
