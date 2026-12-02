@@ -1,3 +1,4 @@
+// client/src/components/TerminalPane.jsx
 import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -39,6 +40,7 @@ export function TerminalPane({
     if (!containerRef.current || !workspaceId) return;
 
     const hostEl = containerRef.current;
+    let disposed = false;
 
     onStatusChangeRef.current?.({
       mode: 'connecting',
@@ -74,7 +76,6 @@ export function TerminalPane({
     };
     sendInputRef.current = sendInput;
 
-    // Handle Ctrl+V (Windows/Linux) and Cmd+V (macOS) cleanly
     term.attachCustomKeyEventHandler((event) => {
       const isPasteShortcut =
         event.type === 'keydown' &&
@@ -105,7 +106,6 @@ export function TerminalPane({
       return false;
     });
 
-    // Fallback for right-click -> Paste or browsers restricting async clipboard reads
     const handleNativePaste = (event) => {
       const text = event.clipboardData?.getData('text/plain');
       if (text) {
@@ -116,6 +116,10 @@ export function TerminalPane({
     hostEl.addEventListener('paste', handleNativePaste);
 
     socket.onopen = () => {
+      if (disposed) {
+        socket.close(1000, 'Terminal disposed');
+        return;
+      }
       setIsReconnecting(false);
       socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
       if (pendingRunCommandRef.current) {
@@ -182,6 +186,7 @@ export function TerminalPane({
     resizeObserver.observe(hostEl);
 
     return () => {
+      disposed = true;
       hostEl.removeEventListener('paste', handleNativePaste);
       resizeObserver.disconnect();
       onDataSub.dispose();
@@ -191,12 +196,13 @@ export function TerminalPane({
       if (sendInputRef.current === sendInput) {
         sendInputRef.current = null;
       }
-      socket.close();
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.close(1000, 'Terminal closed');
+      }
       term.dispose();
     };
   }, [workspaceId, runtime, sessionKey]);
 
-  // Execute run command sent from IdeWorkspacePage's Run button
   useEffect(() => {
     if (!runSignal?.command) return;
     const sock = socketRef.current;
