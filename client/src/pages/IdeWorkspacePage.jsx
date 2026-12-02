@@ -1,4 +1,4 @@
-// src/pages/IdeWorkspacePage.jsx
+// client/src/pages/IdeWorkspacePage.jsx
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import EditorTabs from '../components/EditorTabs';
 import { TerminalPane } from '../components/TerminalPane';
+import { useLspClient } from '../hooks/useLspClient';
 import { api } from '../services/api';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000';
@@ -140,6 +141,10 @@ export default function IdeWorkspacePage() {
   const { workspaceId } = useParams();
   const navigate = useNavigate();
 
+  const editorRef = useRef(null);
+  const monacoRef = useRef(null);
+  const [monacoReady, setMonacoReady] = useState(false);
+
   const [workspaces, setWorkspaces] = useState([]);
   const [workspace, setWorkspace] = useState(null);
   const [files, setFiles] = useState([]);
@@ -161,14 +166,13 @@ export default function IdeWorkspacePage() {
   });
   const [syncBanner, setSyncBanner] = useState(null);
 
-  // Quick Script Runner (/api/execute/stream) state
   const [runnerOpen, setRunnerOpen] = useState(false);
   const [runnerRuntime, setRunnerRuntime] = useState('python');
   const [runnerCode, setRunnerCode] = useState('');
   const [runnerStdin, setRunnerStdin] = useState('');
   const [runnerTimeoutMs, setRunnerTimeoutMs] = useState(8000);
-  const [runnerStatus, setRunnerStatus] = useState('idle'); // idle | running | done | aborted | error
-  const [runnerLogs, setRunnerLogs] = useState([]); // { id, stream: 'stdout' | 'stderr' | 'sys', text }
+  const [runnerStatus, setRunnerStatus] = useState('idle');
+  const [runnerLogs, setRunnerLogs] = useState([]);
   const runnerAbortRef = useRef(null);
 
   const syncWorkspaceToContainer = useCallback(
@@ -302,6 +306,21 @@ export default function IdeWorkspacePage() {
     () => files.find((f) => f.id === activeFileId) || null,
     [files, activeFileId]
   );
+
+  const activeLanguage = useMemo(
+    () => activeFile?.language || inferLanguage(activeFile?.path || ''),
+    [activeFile]
+  );
+
+  useLspClient({
+    wsBaseUrl: API_BASE,
+    workspaceId: workspace?._id,
+    language: activeLanguage,
+    activeFile,
+    monacoRef,
+    editorRef,
+    monacoReady,
+  });
 
   const openFiles = useMemo(
     () =>
@@ -956,9 +975,14 @@ export default function IdeWorkspacePage() {
                 height="100%"
                 theme="vs-dark"
                 path={activeFile.path}
-                language={activeFile.language || inferLanguage(activeFile.path)}
+                language={activeLanguage}
                 value={activeFile.content}
                 onChange={handleEditorChange}
+                onMount={(editor, monaco) => {
+                  editorRef.current = editor;
+                  monacoRef.current = monaco;
+                  setMonacoReady(true);
+                }}
                 options={{
                   fontSize: 14,
                   minimap: { enabled: false },
