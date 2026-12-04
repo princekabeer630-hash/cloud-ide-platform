@@ -8,6 +8,26 @@ function toFileUri(file) {
   return `file:///workspace/${cleanPath}`;
 }
 
+function uriToRelativePath(uri) {
+  if (typeof uri !== 'string') return '';
+  if (uri.startsWith('file:///workspace/')) {
+    return decodeURIComponent(uri.slice('file:///workspace/'.length))
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+  }
+  try {
+    const parsed = new URL(uri);
+    const decoded = decodeURIComponent(parsed.pathname || '').replace(/\\/g, '/');
+    const wsIdx = decoded.toLowerCase().indexOf('/workspace/');
+    if (wsIdx !== -1) {
+      return decoded.slice(wsIdx + '/workspace/'.length).replace(/^\/+/, '');
+    }
+    return decoded.replace(/^\/+/, '');
+  } catch {
+    return uri.replace(/^file:\/\//i, '').replace(/\\/g, '/').replace(/^\/+/, '');
+  }
+}
+
 function mapCompletionKind(monaco, lspKind) {
   const Kind = monaco.languages.CompletionItemKind;
   const map = {
@@ -40,6 +60,87 @@ function mapCompletionKind(monaco, lspKind) {
   return map[lspKind] ?? Kind.Property;
 }
 
+function mapDiagnosticSeverity(monaco, lspSeverity) {
+  const Severity = monaco.MarkerSeverity;
+  switch (lspSeverity) {
+    case 1:
+      return Severity.Error;
+    case 2:
+      return Severity.Warning;
+    case 3:
+      return Severity.Info;
+    case 4:
+      return Severity.Hint;
+    default:
+      return Severity.Warning;
+  }
+}
+
+function findModelForUri(monaco, targetUri) {
+  if (!monaco?.editor || !targetUri) return null;
+  const models = monaco.editor.getModels() || [];
+  const targetRel = uriToRelativePath(targetUri).toLowerCase();
+
+  return (
+    models.find((m) => {
+      const modelUri = m.uri?.toString() || '';
+      if (modelUri === targetUri) return true;
+      const modelRel = String(m.uri?.path || '')
+        .replace(/^\/+/, '')
+        .replace(/\\/g, '/')
+        .toLowerCase();
+      return Boolean(modelRel && targetRel && modelRel === targetRel);
+    }) || null
+  );
+}
+
+function toMonacoRange(lspRange) {
+  const startLine = Math.max(1, (lspRange?.start?.line ?? 0) + 1);
+  const startCol = Math.max(1, (lspRange?.start?.character ?? 0) + 1);
+  const endLine = Math.max(startLine, (lspRange?.end?.line ?? startLine - 1) + 1);
+  const endCol = Math.max(startCol, (lspRange?.end?.character ?? startCol) + 1);
+
+  return {
+    startLineNumber: startLine,
+    startColumn: startCol,
+    endLineNumber: endLine,
+    endColumn: endCol,
+  };
+}
+
+function normalizeDefinitionTargets(rawResult) {
+  if (!rawResult) return [];
+  const list = Array.isArray(rawResult) ? rawResult : [rawResult];
+  return list
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      // LocationLink format
+      if (entry.targetUri) {
+        return {
+          uri: entry.targetUri,
+          range: entry.targetSelectionRange || entry.targetRange,
+        };
+      }
+      // Standard Location format
+      if (entry.uri && entry.range) {
+        return {
+          uri: entry.uri,
+          range: entry.range,
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
+function clearAllLspMarkers(monaco) {
+  if (!monaco?.editor) return;
+  const models = monaco.editor.getModels() || [];
+  models.forEach((model) => {
+    monaco.editor.setModelMarkers(model, 'lsp', []);
+  });
+}
+
 export function useLspClient({
   wsBaseUrl,
   workspaceId,
@@ -48,6 +149,7 @@ export function useLspClient({
   monacoRef,
   editorRef,
   monacoReady = false,
+  onOpenDefinitionFile = null,
 }) {
   const socketRef = useRef(null);
   const nextIdRef = useRef(1);
@@ -56,6 +158,9 @@ export function useLspClient({
 
   const activeFileRef = useRef(activeFile);
   activeFileRef.current = activeFile;
+
+  const onOpenDefinitionFileRef = useRef(onOpenDefinitionFile);
+  onOpenDefinitionFileRef.current = onOpenDefinitionFile;
 
   const docVersionsRef = useRef(new Map());
   const openedUrisRef = useRef(new Set());
@@ -81,6 +186,28 @@ export function useLspClient({
     docVersionsRef.current.clear();
     openedUrisRef.current.clear();
     lastContentRef.current.clear();
+
+    const monaco = monacoRef?.current;
+
+    const applyDiagnostics = (params) => {
+      if (disposed || !monaco?.editor || !params?.uri) return;
+      const model = findModelForUri(monaco, params.uri);
+      if (!model) return;
+
+      const rawDiagnostics = Array.isArray(params.diagnostics) ? params.diagnostics : [];
+      const markers = rawDiagnostics.map((diag) => {
+        const range = toMonacoRange(diag.range);
+        return {
+          severity: mapDiagnosticSeverity(monaco, diag.severity),
+          message: diag.message || 'Diagnostic message',
+          source: diag.source || language,
+          code: diag.code != null ? String(diag.code) : undefined,
+          ...range,
+        };
+      });
+
+      monaco.editor.setModelMarkers(model, 'lsp', markers);
+    };
 
     const sendRpc = (method, params, timeoutMs = 8000) => {
       if (disposed || ws.readyState !== WebSocket.OPEN) {
@@ -145,6 +272,10 @@ export function useLspClient({
               willSaveWaitUntil: false,
               didSave: false,
             },
+            publishDiagnostics: {
+              relatedInformation: true,
+              tagSupport: { valueSet: [1, 2] },
+            },
             completion: {
               completionItem: {
                 snippetSupport: false,
@@ -152,7 +283,7 @@ export function useLspClient({
               },
             },
             hover: { contentFormat: ['markdown', 'plaintext'] },
-            definition: { linkSupport: false },
+            definition: { linkSupport: true },
           },
         },
       });
@@ -170,6 +301,11 @@ export function useLspClient({
           const resolve = pendingRef.current.get(msg.id);
           pendingRef.current.delete(msg.id);
           resolve(msg.result ?? null);
+          return;
+        }
+
+        if (msg.method === 'textDocument/publishDiagnostics') {
+          applyDiagnostics(msg.params);
         }
       } catch {
         // Ignore malformed frame
@@ -178,9 +314,9 @@ export function useLspClient({
 
     ws.onclose = () => {
       readyRef.current = false;
+      clearAllLspMarkers(monaco);
     };
 
-    const monaco = monacoRef?.current;
     const disposables = [];
 
     if (monaco) {
@@ -265,6 +401,53 @@ export function useLspClient({
           },
         })
       );
+
+      disposables.push(
+        monaco.languages.registerDefinitionProvider(language, {
+          provideDefinition: async (_model, position) => {
+            const currentFile = activeFileRef.current;
+            if (disposed || !readyRef.current || !currentFile) return null;
+
+            const currentUri = toFileUri(currentFile);
+            const res = await sendRpc('textDocument/definition', {
+              textDocument: { uri: currentUri },
+              position: {
+                line: position.lineNumber - 1,
+                character: position.column - 1,
+              },
+            });
+
+            const targets = normalizeDefinitionTargets(res);
+            if (targets.length === 0) return null;
+
+            const first = targets[0];
+            const firstRange = toMonacoRange(first.range);
+            const targetRelPath = uriToRelativePath(first.uri).toLowerCase();
+            const currentRelPath = uriToRelativePath(currentUri).toLowerCase();
+
+            // If definition lives in a different workspace file, open/focus it and reveal the target range
+            if (targetRelPath && targetRelPath !== currentRelPath) {
+              const targetModel = findModelForUri(monaco, first.uri);
+              const editor = editorRef?.current;
+
+              if (typeof onOpenDefinitionFileRef.current === 'function') {
+                onOpenDefinitionFileRef.current(targetRelPath, firstRange);
+              }
+
+              if (targetModel && editor) {
+                editor.setModel(targetModel);
+                editor.setSelection(firstRange);
+                editor.revealRangeInCenter(firstRange);
+              }
+            }
+
+            return targets.map((t) => ({
+              uri: monaco.Uri.parse(t.uri),
+              range: toMonacoRange(t.range),
+            }));
+          },
+        })
+      );
     }
 
     return () => {
@@ -272,6 +455,7 @@ export function useLspClient({
       readyRef.current = false;
       notifyRpcRef.current = null;
       disposables.forEach((d) => d.dispose());
+      clearAllLspMarkers(monaco);
       pendingRef.current.forEach((resolve) => resolve(null));
       pendingRef.current.clear();
 
