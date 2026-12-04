@@ -3,7 +3,7 @@ import { WebSocketServer } from 'ws';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { pathToFileURL } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 const PYLSP_WIN_FALLBACK =
   'C:\\Users\\S\\AppData\\Roaming\\Python\\Python314\\Scripts\\pylsp.exe';
@@ -18,6 +18,94 @@ const LSP_SERVERS = {
   cpp: { cmd: 'clangd', args: [] },
   c: { cmd: 'clangd', args: [] },
 };
+
+const VIRTUAL_ROOT_URI = 'file:///workspace';
+
+function createUriMapper(workspaceRoot) {
+  const resolvedRoot = path.resolve(workspaceRoot);
+  const rootHref = pathToFileURL(resolvedRoot).href.replace(/\/+$/, '');
+
+  function virtualUriToDiskUri(uri) {
+    if (typeof uri !== 'string' || !uri.startsWith('file://')) return uri;
+    if (uri === VIRTUAL_ROOT_URI || uri === `${VIRTUAL_ROOT_URI}/`) {
+      return rootHref;
+    }
+    const prefix = `${VIRTUAL_ROOT_URI}/`;
+    if (uri.startsWith(prefix)) {
+      const relPath = decodeURIComponent(uri.slice(prefix.length))
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '');
+      const diskPath = path.resolve(resolvedRoot, relPath);
+      return pathToFileURL(diskPath).href;
+    }
+    return uri;
+  }
+
+  function diskUriToVirtualUri(uri) {
+    if (typeof uri !== 'string' || !uri.startsWith('file://')) return uri;
+    try {
+      const diskPath = path.resolve(fileURLToPath(uri));
+      const rel = path.relative(resolvedRoot, diskPath);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        return uri;
+      }
+      const normalizedRel = rel.split(path.sep).join('/');
+      return `${VIRTUAL_ROOT_URI}/${encodeURI(normalizedRel)}`;
+    } catch {
+      return uri;
+    }
+  }
+
+  function rewriteClientToServer(payload) {
+    if (!payload || typeof payload !== 'object') return payload;
+    const copy = Array.isArray(payload) ? [...payload] : { ...payload };
+
+    if (copy.method === 'initialize' && copy.params && typeof copy.params === 'object') {
+      copy.params = {
+        ...copy.params,
+        rootUri: rootHref,
+      };
+    }
+
+    if (copy.params && typeof copy.params === 'object') {
+      const nextParams = { ...copy.params };
+      if (nextParams.textDocument?.uri) {
+        nextParams.textDocument = {
+          ...nextParams.textDocument,
+          uri: virtualUriToDiskUri(nextParams.textDocument.uri),
+        };
+      }
+      if (typeof nextParams.uri === 'string') {
+        nextParams.uri = virtualUriToDiskUri(nextParams.uri);
+      }
+      copy.params = nextParams;
+    }
+
+    return copy;
+  }
+
+  function rewriteServerToClient(rawJsonText) {
+    try {
+      const msg = JSON.parse(rawJsonText);
+      if (
+        msg?.method === 'textDocument/publishDiagnostics' &&
+        msg.params &&
+        typeof msg.params.uri === 'string'
+      ) {
+        msg.params = {
+          ...msg.params,
+          uri: diskUriToVirtualUri(msg.params.uri),
+        };
+        return JSON.stringify(msg);
+      }
+      return rawJsonText;
+    } catch {
+      return rawJsonText;
+    }
+  }
+
+  return { rewriteClientToServer, rewriteServerToClient };
+}
 
 function createLspFramer(onMessage) {
   let buffer = Buffer.alloc(0);
@@ -81,7 +169,8 @@ export function attachLspWebSocket(server) {
       workspaceId
     );
     fs.mkdirSync(workspaceRoot, { recursive: true });
-    const rootUri = pathToFileURL(workspaceRoot).href;
+
+    const { rewriteClientToServer, rewriteServerToClient } = createUriMapper(workspaceRoot);
 
     let exited = false;
 
@@ -107,7 +196,7 @@ export function attachLspWebSocket(server) {
 
     const pushStdout = createLspFramer((jsonMessage) => {
       if (ws.readyState === ws.OPEN) {
-        ws.send(jsonMessage);
+        ws.send(rewriteServerToClient(jsonMessage));
       }
     });
 
@@ -117,11 +206,9 @@ export function attachLspWebSocket(server) {
       const text = Buffer.isBuffer(rawData) ? rawData.toString('utf8') : String(rawData);
       try {
         const parsed = JSON.parse(text);
-        if (parsed.method === 'initialize' && parsed.params) {
-          parsed.params.rootUri = parsed.params.rootUri || rootUri;
-        }
+        const rewritten = rewriteClientToServer(parsed);
         if (!exited && child.stdin.writable) {
-          child.stdin.write(encodeLspMessage(parsed));
+          child.stdin.write(encodeLspMessage(rewritten));
         }
       } catch {
         if (!exited && child.stdin.writable) {
