@@ -40,17 +40,27 @@ export const api = {
       method: 'DELETE',
     }),
 
-  // File Nodes
+  // File & Folder Nodes
   getFiles: (workspaceId) => request(`/workspaces/${workspaceId}/files`),
   createFile: (workspaceId, fileData) =>
     request(`/workspaces/${workspaceId}/files`, {
       method: 'POST',
-      body: JSON.stringify(fileData),
+      body: JSON.stringify({ ...fileData, nodeType: 'file' }),
+    }),
+  createFolder: (workspaceId, folderData) =>
+    request(`/workspaces/${workspaceId}/files`, {
+      method: 'POST',
+      body: JSON.stringify({ ...folderData, nodeType: 'folder', content: '' }),
     }),
   updateFile: (fileId, updates) =>
     request(`/files/${fileId}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
+    }),
+  renameFile: (fileId, name) =>
+    request(`/files/${fileId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
     }),
   deleteFile: (fileId) =>
     request(`/files/${fileId}`, {
