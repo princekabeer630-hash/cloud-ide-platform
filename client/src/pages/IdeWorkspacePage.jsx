@@ -12,6 +12,8 @@ import {
   FilePlus2,
   Folder,
   FolderOpen,
+  FolderPlus,
+  Pencil,
   Play,
   RefreshCw,
   Save,
@@ -69,11 +71,42 @@ function getFilePath(file) {
   return file.folder ? `${file.folder}/${file.name}` : file.name;
 }
 
+function isFolderNode(item) {
+  return item?.nodeType === 'folder' || item?.type === 'folder';
+}
+
 function buildNestedTree(files) {
   const root = { type: 'folder', name: 'root', path: '', children: {} };
 
+  // Ensure explicit folder records exist even when empty
+  files.forEach((item) => {
+    if (!isFolderNode(item)) return;
+    const folderPath = getFilePath(item).replace(/^\/+|\/+$/g, '');
+    if (!folderPath) return;
+    const parts = folderPath.split('/').filter(Boolean);
+    let current = root;
+
+    parts.forEach((part, index) => {
+      const currentPath = parts.slice(0, index + 1).join('/');
+      if (!current.children[part]) {
+        current.children[part] = {
+          type: 'folder',
+          name: part,
+          path: currentPath,
+          node: index === parts.length - 1 ? item : null,
+          children: {},
+        };
+      } else if (index === parts.length - 1 && !current.children[part].node) {
+        current.children[part].node = item;
+      }
+      current = current.children[part];
+    });
+  });
+
+  // Attach file records into their folders or root
   files.forEach((file) => {
-    const fullPath = getFilePath(file);
+    if (isFolderNode(file)) return;
+    const fullPath = getFilePath(file).replace(/^\/+|\/+$/g, '');
     const parts = fullPath.split('/').filter(Boolean);
     let current = root;
 
@@ -84,7 +117,13 @@ function buildNestedTree(files) {
       if (!current.children[part]) {
         current.children[part] = isLeaf
           ? { type: 'file', name: part, path: currentPath, file }
-          : { type: 'folder', name: part, path: currentPath, children: {} };
+          : { type: 'folder', name: part, path: currentPath, node: null, children: {} };
+      } else if (isLeaf) {
+        current.children[part] = {
+          ...current.children[part],
+          type: 'file',
+          file,
+        };
       }
       if (!isLeaf) {
         current = current.children[part];
@@ -152,8 +191,13 @@ export default function IdeWorkspacePage() {
   const [activeFileId, setActiveFileId] = useState(null);
   const [dirtyFileIds, setDirtyFileIds] = useState([]);
   const [collapsedFolders, setCollapsedFolders] = useState({});
-  const [isCreatingFile, setIsCreatingFile] = useState(false);
-  const [newFilePath, setNewFilePath] = useState('');
+  const [selectedFolderPath, setSelectedFolderPath] = useState('src');
+
+  const [createMode, setCreateMode] = useState(null); // 'file' | 'folder' | null
+  const [newEntryPath, setNewEntryPath] = useState('');
+  const [renamingKey, setRenamingKey] = useState(null);
+  const [renameValue, setRenameValue] = useState('');
+
   const [fileError, setFileError] = useState('');
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
@@ -268,20 +312,22 @@ export default function IdeWorkspacePage() {
           path: getFilePath(f),
         }));
 
+        const selectableFiles = normalizedFiles.filter((f) => !isFolderNode(f));
+
         setWorkspace(wsDoc);
         setFiles(normalizedFiles);
 
         const initialActiveId =
           wsDoc.activeFileId &&
-          normalizedFiles.some((f) => f.id === wsDoc.activeFileId)
+          selectableFiles.some((f) => f.id === wsDoc.activeFileId)
             ? wsDoc.activeFileId
-            : normalizedFiles[0]?.id || null;
+            : selectableFiles[0]?.id || null;
 
         setOpenTabIds(
           initialActiveId
             ? [
                 initialActiveId,
-                ...normalizedFiles
+                ...selectableFiles
                   .filter((f) => f.id !== initialActiveId)
                   .slice(0, 1)
                   .map((f) => f.id),
@@ -303,7 +349,8 @@ export default function IdeWorkspacePage() {
   }, [workspaceId, loadWorkspace]);
 
   const activeFile = useMemo(
-    () => files.find((f) => f.id === activeFileId) || null,
+    () =>
+      files.find((f) => f.id === activeFileId && !isFolderNode(f)) || null,
     [files, activeFileId]
   );
 
@@ -325,7 +372,7 @@ export default function IdeWorkspacePage() {
   const openFiles = useMemo(
     () =>
       openTabIds
-        .map((id) => files.find((f) => f.id === id))
+        .map((id) => files.find((f) => f.id === id && !isFolderNode(f)))
         .filter(Boolean),
     [openTabIds, files]
   );
@@ -488,6 +535,13 @@ export default function IdeWorkspacePage() {
   );
 
   const handleOpenFile = async (fileId) => {
+    const target = files.find((f) => f.id === fileId);
+    if (target) {
+      const targetPath = getFilePath(target);
+      const parts = targetPath.split('/').filter(Boolean);
+      setSelectedFolderPath(parts.length > 1 ? parts.slice(0, -1).join('/') : '');
+    }
+
     if (!openTabIds.includes(fileId)) {
       setOpenTabIds((prev) => [...prev, fileId]);
     }
@@ -530,7 +584,7 @@ export default function IdeWorkspacePage() {
       try {
         const toSave =
           dirtyFileIds.length > 0
-            ? files.filter((f) => dirtyFileIds.includes(f.id))
+            ? files.filter((f) => dirtyFileIds.includes(f.id) && !isFolderNode(f))
             : [];
 
         if (toSave.length > 0) {
@@ -594,18 +648,88 @@ export default function IdeWorkspacePage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleSaveAll]);
 
-  const handleCreateFile = async (e) => {
+  const openCreateInput = useCallback((mode, targetFolder = '') => {
+    const cleanFolder = String(targetFolder || '').replace(/^\/+|\/+$/g, '');
+    setFileError('');
+    setNewEntryPath(cleanFolder ? `${cleanFolder}/` : '');
+    setCreateMode(mode);
+    if (cleanFolder) {
+      setSelectedFolderPath(cleanFolder);
+      setCollapsedFolders((prev) => ({ ...prev, [cleanFolder]: false }));
+    }
+  }, []);
+
+  const expandParentFolders = (targetPath) => {
+    const parts = targetPath.split('/').filter(Boolean);
+    if (parts.length <= 1) return;
+    setCollapsedFolders((prev) => {
+      const next = { ...prev };
+      for (let i = 1; i < parts.length; i++) {
+        next[parts.slice(0, i).join('/')] = false;
+      }
+      return next;
+    });
+  };
+
+  const handleCreateEntry = async (e) => {
     e.preventDefault();
-    const cleaned = newFilePath.trim().replace(/^\/+/, '');
-    if (!cleaned || !workspace?._id) return;
+    const cleaned = newEntryPath.trim().replace(/^\/+|\/+$/g, '');
+    if (!cleaned || !workspace?._id || !createMode) return;
 
     setFileError('');
 
-    const existing = files.find((f) => f.path === cleaned);
+    if (createMode === 'folder') {
+      const existingFolder = files.find(
+        (f) => isFolderNode(f) && getFilePath(f) === cleaned
+      );
+      if (existingFolder) {
+        setSelectedFolderPath(cleaned);
+        setCollapsedFolders((prev) => ({ ...prev, [cleaned]: false }));
+        expandParentFolders(cleaned);
+        setNewEntryPath('');
+        setCreateMode(null);
+        return;
+      }
+
+      try {
+        const res = await api.createFile(workspace._id, {
+          path: cleaned,
+          name: cleaned.split('/').pop(),
+          nodeType: 'folder',
+          type: 'folder',
+          language: 'plaintext',
+          content: '',
+        });
+        const created = res.file || res;
+        const folderPath = getFilePath(created) || cleaned;
+        const normalized = {
+          ...created,
+          id: created._id || created.id,
+          nodeType: 'folder',
+          path: folderPath,
+        };
+
+        setFiles((prev) => [...prev, normalized]);
+        setSelectedFolderPath(folderPath);
+        setCollapsedFolders((prev) => ({ ...prev, [folderPath]: false }));
+        expandParentFolders(folderPath);
+        setNewEntryPath('');
+        setCreateMode(null);
+
+        await syncWorkspaceToContainer(workspace._id).catch(() => {});
+      } catch (err) {
+        setFileError(err.message || 'Could not create folder.');
+      }
+      return;
+    }
+
+    const existing = files.find(
+      (f) => !isFolderNode(f) && getFilePath(f) === cleaned
+    );
     if (existing) {
       handleOpenFile(existing.id);
-      setNewFilePath('');
-      setIsCreatingFile(false);
+      setNewEntryPath('');
+      setCreateMode(null);
       return;
     }
 
@@ -613,21 +737,24 @@ export default function IdeWorkspacePage() {
       const res = await api.createFile(workspace._id, {
         path: cleaned,
         name: cleaned.split('/').pop(),
+        nodeType: 'file',
         language: inferLanguage(cleaned),
         content: '',
       });
       const created = res.file || res;
+      const createdPath = getFilePath(created);
       const normalized = {
         ...created,
         id: created._id || created.id,
-        path: getFilePath(created),
+        path: createdPath,
       };
 
       setFiles((prev) => [...prev, normalized]);
       setOpenTabIds((prev) => [...prev, normalized.id]);
       setActiveFileId(normalized.id);
-      setNewFilePath('');
-      setIsCreatingFile(false);
+      expandParentFolders(createdPath);
+      setNewEntryPath('');
+      setCreateMode(null);
 
       await syncWorkspaceToContainer(workspace._id).catch(() => {});
     } catch (err) {
@@ -635,8 +762,107 @@ export default function IdeWorkspacePage() {
     }
   };
 
+  const startRename = (e, key, currentName) => {
+    e.stopPropagation();
+    setFileError('');
+    setRenamingKey(key);
+    setRenameValue(currentName);
+  };
+
+  const cancelRename = () => {
+    setRenamingKey(null);
+    setRenameValue('');
+  };
+
+  const commitRename = async ({ targetType, nodeId, oldPath, currentName }) => {
+    const trimmed = renameValue.trim().replace(/\//g, '');
+    cancelRename();
+    if (!trimmed || trimmed === currentName) return;
+
+    const parts = oldPath.split('/').filter(Boolean);
+    const parentPrefix = parts.length > 1 ? `${parts.slice(0, -1).join('/')}/` : '';
+    const nextPath = `${parentPrefix}${trimmed}`;
+
+    setFileError('');
+
+    try {
+      if (nodeId) {
+        await api.updateFile(nodeId, {
+          name: trimmed,
+          path: nextPath,
+          ...(targetType === 'file' ? { language: inferLanguage(nextPath) } : {}),
+        });
+      } else if (targetType === 'folder' && workspace?._id) {
+        const res = await api.createFile(workspace._id, {
+          path: nextPath,
+          name: trimmed,
+          nodeType: 'folder',
+          type: 'folder',
+          language: 'plaintext',
+          content: '',
+        });
+        const created = res.file || res;
+        setFiles((prev) => [
+          ...prev,
+          {
+            ...created,
+            id: created._id || created.id,
+            nodeType: 'folder',
+            path: nextPath,
+          },
+        ]);
+      }
+
+      if (targetType === 'folder' && selectedFolderPath === oldPath) {
+        setSelectedFolderPath(nextPath);
+      }
+
+      setFiles((prev) =>
+        prev.map((item) => {
+          const itemPath = getFilePath(item);
+          if (targetType === 'file' && item.id === nodeId) {
+            return {
+              ...item,
+              name: trimmed,
+              path: nextPath,
+              language: inferLanguage(nextPath),
+            };
+          }
+          if (targetType === 'folder') {
+            if (item._id && item._id === nodeId) {
+              return { ...item, name: trimmed, path: nextPath };
+            }
+            if (itemPath === oldPath) {
+              return { ...item, name: trimmed, path: nextPath };
+            }
+            if (itemPath.startsWith(`${oldPath}/`)) {
+              const updatedChildPath = `${nextPath}${itemPath.slice(oldPath.length)}`;
+              const childName = updatedChildPath.split('/').pop();
+              return {
+                ...item,
+                name: childName,
+                path: updatedChildPath,
+                language: isFolderNode(item)
+                  ? item.language
+                  : inferLanguage(updatedChildPath),
+              };
+            }
+          }
+          return item;
+        })
+      );
+
+      if (workspace?._id) {
+        await syncWorkspaceToContainer(workspace._id).catch(() => {});
+      }
+    } catch (err) {
+      setFileError(err.message || 'Could not rename item.');
+    }
+  };
+
   const handleDeleteFile = async (fileId) => {
-    if (files.length <= 1) return;
+    const fileCount = files.filter((f) => !isFolderNode(f)).length;
+    if (fileCount <= 1) return;
     await api.deleteFile(fileId);
     const nextFiles = files.filter((f) => f.id !== fileId);
     const nextTabs = openTabIds.filter((id) => id !== fileId);
@@ -659,31 +885,111 @@ export default function IdeWorkspacePage() {
 
     if (node.type === 'folder') {
       const isCollapsed = !!collapsedFolders[node.path];
+      const isSelectedFolder = selectedFolderPath === node.path;
+      const folderKey = `folder:${node.path}`;
+      const isRenaming = renamingKey === folderKey;
+      const folderDocId = node.node?._id || node.node?.id || null;
+
       return (
-        <div key={node.path}>
-          <button
-            type="button"
-            onClick={() =>
+        <div key={folderKey}>
+          <div
+            onClick={() => {
+              if (isRenaming) return;
+              setSelectedFolderPath(node.path);
               setCollapsedFolders((prev) => ({
                 ...prev,
                 [node.path]: !prev[node.path],
-              }))
-            }
+              }));
+            }}
             style={{ paddingLeft }}
-            className="w-full pr-2 py-1.5 flex items-center gap-1.5 text-slate-300 hover:bg-slate-800/60 font-medium text-left"
+            className={`group w-full pr-2 py-1.5 flex items-center justify-between font-medium text-left cursor-pointer ${
+              isSelectedFolder
+                ? 'bg-slate-800/70 text-indigo-200'
+                : 'text-slate-300 hover:bg-slate-800/60'
+            }`}
           >
-            {isCollapsed ? (
-              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {isCollapsed ? (
+                <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              )}
+              {isCollapsed ? (
+                <Folder className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              ) : (
+                <FolderOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              )}
+              {isRenaming ? (
+                <input
+                  type="text"
+                  value={renameValue}
+                  autoFocus
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onBlur={() =>
+                    commitRename({
+                      targetType: 'folder',
+                      nodeId: folderDocId,
+                      oldPath: node.path,
+                      currentName: node.name,
+                    })
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitRename({
+                        targetType: 'folder',
+                        nodeId: folderDocId,
+                        oldPath: node.path,
+                        currentName: node.name,
+                      });
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelRename();
+                    }
+                  }}
+                  className="w-full px-1.5 py-0.5 text-xs bg-slate-950 border border-indigo-500 rounded text-white focus:outline-none"
+                />
+              ) : (
+                <span className="truncate">{node.name}</span>
+              )}
+            </div>
+
+            {!isRenaming && (
+              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <button
+                  type="button"
+                  title={`New file inside ${node.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openCreateInput('file', node.path);
+                  }}
+                  className="p-0.5 text-slate-500 hover:text-emerald-300"
+                >
+                  <FilePlus2 className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  title={`New subfolder inside ${node.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openCreateInput('folder', node.path);
+                  }}
+                  className="p-0.5 text-slate-500 hover:text-amber-300"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  title={`Rename ${node.name}`}
+                  onClick={(e) => startRename(e, folderKey, node.name)}
+                  className="p-0.5 text-slate-500 hover:text-indigo-300"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+              </div>
             )}
-            {isCollapsed ? (
-              <Folder className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-            ) : (
-              <FolderOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-            )}
-            <span className="truncate">{node.name}</span>
-          </button>
+          </div>
 
           {!isCollapsed &&
             node.items.map((child) => renderTreeNode(child, depth + 1))}
@@ -694,22 +1000,58 @@ export default function IdeWorkspacePage() {
     const file = node.file;
     const active = file.id === activeFileId;
     const isDirty = dirtyFileIds.includes(file.id);
+    const fileKey = `file:${file.id}`;
+    const isRenaming = renamingKey === fileKey;
+    const fileCount = files.filter((f) => !isFolderNode(f)).length;
 
     return (
       <div
         key={file.id}
         style={{ paddingLeft }}
-        onClick={() => handleOpenFile(file.id)}
+        onClick={() => !isRenaming && handleOpenFile(file.id)}
         className={`group pr-2 py-1.5 flex items-center justify-between cursor-pointer transition-colors ${
           active
             ? 'bg-indigo-600/20 text-indigo-200 font-medium'
             : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          <span className="truncate">{node.name}</span>
-          {isDirty && (
+          {isRenaming ? (
+            <input
+              type="text"
+              value={renameValue}
+              autoFocus
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onBlur={() =>
+                commitRename({
+                  targetType: 'file',
+                  nodeId: file.id,
+                  oldPath: getFilePath(file),
+                  currentName: node.name,
+                })
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitRename({
+                    targetType: 'file',
+                    nodeId: file.id,
+                    oldPath: getFilePath(file),
+                    currentName: node.name,
+                  });
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  cancelRename();
+                }
+              }}
+              className="w-full px-1.5 py-0.5 text-xs bg-slate-950 border border-indigo-500 rounded text-white focus:outline-none"
+            />
+          ) : (
+            <span className="truncate">{node.name}</span>
+          )}
+          {!isRenaming && isDirty && (
             <span
               title="Unsaved changes"
               className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
@@ -717,18 +1059,30 @@ export default function IdeWorkspacePage() {
           )}
         </div>
 
-        {files.length > 1 && (
-          <button
-            type="button"
-            title={`Delete ${file.path}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleDeleteFile(file.id);
-            }}
-            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-rose-400 transition-opacity"
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
+        {!isRenaming && (
+          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              title={`Rename ${node.name}`}
+              onClick={(e) => startRename(e, fileKey, node.name)}
+              className="p-0.5 text-slate-500 hover:text-indigo-300"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+            {fileCount > 1 && (
+              <button
+                type="button"
+                title={`Delete ${file.path}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDeleteFile(file.id);
+                }}
+                className="p-0.5 text-slate-500 hover:text-rose-400"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         )}
       </div>
     );
@@ -838,32 +1192,71 @@ export default function IdeWorkspacePage() {
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Explorer
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setFileError('');
-                setIsCreatingFile((v) => !v);
-              }}
-              title="New File"
-              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
-            >
-              <FilePlus2 className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (createMode === 'file') {
+                    setCreateMode(null);
+                    setNewEntryPath('');
+                  } else {
+                    openCreateInput('file', selectedFolderPath);
+                  }
+                }}
+                title={
+                  selectedFolderPath
+                    ? `New File in ${selectedFolderPath}`
+                    : 'New File'
+                }
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
+              >
+                <FilePlus2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (createMode === 'folder') {
+                    setCreateMode(null);
+                    setNewEntryPath('');
+                  } else {
+                    openCreateInput('folder', selectedFolderPath);
+                  }
+                }}
+                title={
+                  selectedFolderPath
+                    ? `New Folder in ${selectedFolderPath}`
+                    : 'New Folder'
+                }
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-indigo-300"
+              >
+                <FolderPlus className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          {isCreatingFile && (
+          {createMode && (
             <form
-              onSubmit={handleCreateFile}
+              onSubmit={handleCreateEntry}
               className="p-2 border-b border-slate-800 bg-slate-950 space-y-1.5"
             >
               <input
                 type="text"
-                value={newFilePath}
+                value={newEntryPath}
                 onChange={(e) => {
-                  setNewFilePath(e.target.value);
+                  setNewEntryPath(e.target.value);
                   if (fileError) setFileError('');
                 }}
-                placeholder="e.g. src/hello.cpp"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setCreateMode(null);
+                    setNewEntryPath('');
+                  }
+                }}
+                placeholder={
+                  createMode === 'folder'
+                    ? 'e.g. src/functiondemo/helpers'
+                    : 'e.g. src/functiondemo/add.cpp'
+                }
                 autoFocus
                 className="w-full px-2 py-1 text-xs bg-slate-900 border border-slate-700 rounded text-white focus:outline-none focus:border-indigo-500"
               />
@@ -871,6 +1264,12 @@ export default function IdeWorkspacePage() {
                 <p className="text-[11px] text-rose-400 leading-tight">{fileError}</p>
               )}
             </form>
+          )}
+
+          {!createMode && fileError && (
+            <div className="px-2.5 py-1.5 border-b border-slate-800 bg-rose-950/30">
+              <p className="text-[11px] text-rose-400 leading-tight">{fileError}</p>
+            </div>
           )}
 
           <div className="flex-1 overflow-y-auto py-2 text-xs">
