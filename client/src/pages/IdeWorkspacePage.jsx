@@ -1,4 +1,5 @@
 // client/src/pages/IdeWorkspacePage.jsx
+import { runWasmFallback } from '../services/wasmFallback';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
@@ -25,9 +26,85 @@ import {
 import EditorTabs from '../components/EditorTabs';
 import { TerminalPane } from '../components/TerminalPane';
 import { useLspClient } from '../hooks/useLspClient';
+import { useYjsMonaco } from '../hooks/useYjsMonaco';
 import { api } from '../services/api';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+const YJS_WS_URL =
+  import.meta.env.VITE_YJS_WS_URL ||
+  `${API_BASE.replace(/^http/, 'ws')}/yjs`;
+
+const FILE_BACKUP_PREFIX = 'forgecloud_ws_backup_v1_';
+
+function readWorkspaceBackup(workspaceId) {
+  if (!workspaceId) return {};
+  try {
+    const raw = localStorage.getItem(`${FILE_BACKUP_PREFIX}${workspaceId}`);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getFileLookupKeys(file) {
+  if (!file) return [];
+  const pathKey = getFilePath(file);
+  return [file._id, file.id, pathKey].filter(Boolean);
+}
+
+function getBackedUpContentForFile(workspaceId, file, backupMap = null) {
+  if (!workspaceId || !file || isFolderNode(file)) return null;
+  const map = backupMap || readWorkspaceBackup(workspaceId);
+  const keys = getFileLookupKeys(file);
+
+  for (const key of keys) {
+    const val = map[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val;
+    }
+    if (
+      val &&
+      typeof val === 'object' &&
+      typeof val.content === 'string' &&
+      val.content.trim().length > 0
+    ) {
+      return val.content;
+    }
+  }
+  return null;
+}
+
+function writeWorkspaceBackup(workspaceId, filesList = []) {
+  if (!workspaceId) return;
+  try {
+    const existing = readWorkspaceBackup(workspaceId);
+    const map = { ...existing };
+
+    for (const f of filesList) {
+      if (!f || isFolderNode(f)) continue;
+      if (typeof f.content !== 'string') continue;
+
+      const keys = getFileLookupKeys(f);
+      const backedUp = getBackedUpContentForFile(workspaceId, f, existing);
+
+      const finalContent =
+        f.content.trim().length === 0 &&
+        typeof backedUp === 'string' &&
+        backedUp.trim().length > 0
+          ? backedUp
+          : f.content;
+
+      for (const key of keys) {
+        map[key] = finalContent;
+      }
+    }
+
+    localStorage.setItem(`${FILE_BACKUP_PREFIX}${workspaceId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function inferLanguage(filePath = '') {
   const ext = filePath.split('.').pop()?.toLowerCase();
@@ -78,7 +155,6 @@ function isFolderNode(item) {
 function buildNestedTree(files) {
   const root = { type: 'folder', name: 'root', path: '', children: {} };
 
-  // Ensure explicit folder records exist even when empty
   files.forEach((item) => {
     if (!isFolderNode(item)) return;
     const folderPath = getFilePath(item).replace(/^\/+|\/+$/g, '');
@@ -103,7 +179,6 @@ function buildNestedTree(files) {
     });
   });
 
-  // Attach file records into their folders or root
   files.forEach((file) => {
     if (isFolderNode(file)) return;
     const fullPath = getFilePath(file).replace(/^\/+|\/+$/g, '');
@@ -152,6 +227,8 @@ function buildRunCommand(activeFile, runtime = '') {
     .replace(/^\/+/, '')
     .replace(/^workspace\//, '');
   const containerPath = `/workspace/${rawPath}`;
+  const buildDir = '/workspace/.build';
+  const binPath = `${buildDir}/a.out`;
   const ext = rawPath.split('.').pop()?.toLowerCase();
   const normalizedRuntime = String(runtime || '').toLowerCase();
 
@@ -161,10 +238,10 @@ function buildRunCommand(activeFile, runtime = '') {
     ext === 'cxx' ||
     normalizedRuntime === 'cpp'
   ) {
-    return `cd /workspace && g++ -std=c++20 -O2 "${containerPath}" -o /tmp/a.out && /tmp/a.out\r`;
+    return `cd /workspace && mkdir -p "${buildDir}" && g++ -std=c++20 "${containerPath}" -o "${binPath}" && "${binPath}"\r`;
   }
   if (ext === 'c') {
-    return `cd /workspace && gcc -O2 "${containerPath}" -o /tmp/a.out && /tmp/a.out\r`;
+    return `cd /workspace && mkdir -p "${buildDir}" && gcc "${containerPath}" -o "${binPath}" && "${binPath}"\r`;
   }
   if (ext === 'py' || normalizedRuntime === 'python') {
     return `cd /workspace && python3 "${containerPath}"\r`;
@@ -182,7 +259,13 @@ export default function IdeWorkspacePage() {
 
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
+  const pythonCompletionRegisteredRef = useRef(false);
+  const ignoreNextEditorChangeRef = useRef(false);
+  const lastLoadedContentRef = useRef('');
+
   const [monacoReady, setMonacoReady] = useState(false);
+  const [activeEditorInstance, setActiveEditorInstance] = useState(null);
+  const [activeModelInstance, setActiveModelInstance] = useState(null);
 
   const [workspaces, setWorkspaces] = useState([]);
   const [workspace, setWorkspace] = useState(null);
@@ -193,7 +276,7 @@ export default function IdeWorkspacePage() {
   const [collapsedFolders, setCollapsedFolders] = useState({});
   const [selectedFolderPath, setSelectedFolderPath] = useState('src');
 
-  const [createMode, setCreateMode] = useState(null); // 'file' | 'folder' | null
+  const [createMode, setCreateMode] = useState(null);
   const [newEntryPath, setNewEntryPath] = useState('');
   const [renamingKey, setRenamingKey] = useState(null);
   const [renameValue, setRenameValue] = useState('');
@@ -219,59 +302,62 @@ export default function IdeWorkspacePage() {
   const [runnerLogs, setRunnerLogs] = useState([]);
   const runnerAbortRef = useRef(null);
 
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const dirtyRef = useRef(dirtyFileIds);
+  dirtyRef.current = dirtyFileIds;
+  const activeFileIdRef = useRef(activeFileId);
+  activeFileIdRef.current = activeFileId;
+
+  useEffect(() => {
+    const handleUnhandledRejection = (event) => {
+      const reason = event?.reason;
+      const isMonacoCanceled =
+        reason === 'Canceled' ||
+        reason?.name === 'Canceled' ||
+        reason?.message === 'Canceled';
+
+      if (isMonacoCanceled) {
+        event.preventDefault();
+      }
+    };
+
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => {
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+    };
+  }, []);
+
   const syncWorkspaceToContainer = useCallback(
     async (targetWsId = workspace?._id) => {
       if (!targetWsId) return null;
-
       try {
-        const data =
-          typeof api.syncWorkspace === 'function'
-            ? await api.syncWorkspace(targetWsId)
-            : await (async () => {
-                const res = await fetch(
-                  `${API_BASE}/api/workspaces/${targetWsId}/sync`,
-                  {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                  }
-                );
-
-                if (!res.ok) {
-                  const errBody = await res.json().catch(() => ({}));
-                  throw new Error(
-                    errBody.error ||
-                      errBody.message ||
-                      'Failed to sync workspace files to sandbox'
-                  );
-                }
-
-                return res.json();
-              })();
-
-        if (data && data.synced === false) {
+        const res = await fetch(`${API_BASE}/api/workspaces/${targetWsId}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || data.message || 'Sync failed');
+        }
+        if (data?.synced === false) {
           setSyncBanner({
             type: 'warning',
-            title:
-              'Workspace files saved to database, but container sync was skipped.',
+            title: 'Saved to DB; container sync skipped.',
             detail:
               data.reason === 'no-active-container'
-                ? 'No active Docker container is registered for this workspace. Start Docker Desktop and click "Reconnect Sandbox" in the terminal.'
-                : data.message ||
-                  'Sandbox container is not ready to receive workspace files.',
+                ? 'No active container registered. Click Reconnect Sandbox in terminal.'
+                : data.message || 'Sandbox container not ready.',
           });
           return data;
         }
-
         setSyncBanner(null);
         return data;
       } catch (err) {
         setSyncBanner({
           type: 'error',
-          title: 'Container file sync failed (POST /api/workspaces/:id/sync).',
-          detail:
-            err?.response?.data?.message ||
-            err?.message ||
-            'Unable to sync files into /workspace inside the sandbox.',
+          title: 'Container file sync failed.',
+          detail: err?.message || 'Unable to sync files into /workspace.',
         });
         throw err;
       }
@@ -296,6 +382,7 @@ export default function IdeWorkspacePage() {
         if (!resolvedId) {
           setWorkspace(null);
           setFiles([]);
+          setDirtyFileIds([]);
           return;
         }
 
@@ -306,14 +393,35 @@ export default function IdeWorkspacePage() {
         const { workspace: wsDoc, files: wsFiles = [] } =
           await api.getWorkspace(resolvedId);
 
-        const normalizedFiles = wsFiles.map((f) => ({
-          ...f,
-          id: f._id,
-          path: getFilePath(f),
-        }));
+        const backupMap = readWorkspaceBackup(resolvedId);
+        const normalizedFiles = wsFiles.map((f) => {
+          const id = f._id || f.id;
+          const pathKey = getFilePath(f);
+          const backedUpContent = getBackedUpContentForFile(
+            resolvedId,
+            { ...f, id, path: pathKey },
+            backupMap
+          );
+
+          const serverContent = typeof f.content === 'string' ? f.content : '';
+          const hasBackupContent =
+            typeof backedUpContent === 'string' && backedUpContent.length > 0;
+
+          const resolvedContent = hasBackupContent ? backedUpContent : serverContent;
+
+          return {
+            ...f,
+            id,
+            path: pathKey,
+            content: resolvedContent,
+          };
+        });
+
+        writeWorkspaceBackup(resolvedId, normalizedFiles);
 
         const selectableFiles = normalizedFiles.filter((f) => !isFolderNode(f));
 
+        ignoreNextEditorChangeRef.current = true;
         setWorkspace(wsDoc);
         setFiles(normalizedFiles);
 
@@ -323,17 +431,11 @@ export default function IdeWorkspacePage() {
             ? wsDoc.activeFileId
             : selectableFiles[0]?.id || null;
 
-        setOpenTabIds(
-          initialActiveId
-            ? [
-                initialActiveId,
-                ...selectableFiles
-                  .filter((f) => f.id !== initialActiveId)
-                  .slice(0, 1)
-                  .map((f) => f.id),
-              ]
-            : []
-        );
+        const initialFile = selectableFiles.find((f) => f.id === initialActiveId);
+        lastLoadedContentRef.current =
+          typeof initialFile?.content === 'string' ? initialFile.content : '';
+
+        setOpenTabIds(initialActiveId ? [initialActiveId] : []);
         setActiveFileId(initialActiveId);
         setDirtyFileIds([]);
         setFileError('');
@@ -349,8 +451,7 @@ export default function IdeWorkspacePage() {
   }, [workspaceId, loadWorkspace]);
 
   const activeFile = useMemo(
-    () =>
-      files.find((f) => f.id === activeFileId && !isFolderNode(f)) || null,
+    () => files.find((f) => f.id === activeFileId && !isFolderNode(f)) || null,
     [files, activeFileId]
   );
 
@@ -358,6 +459,70 @@ export default function IdeWorkspacePage() {
     () => activeFile?.language || inferLanguage(activeFile?.path || ''),
     [activeFile]
   );
+
+  useEffect(() => {
+    if (!activeFile) return;
+    ignoreNextEditorChangeRef.current = true;
+    lastLoadedContentRef.current =
+      typeof activeFile.content === 'string' ? activeFile.content : '';
+
+    const editor = editorRef.current;
+    if (
+      editor &&
+      typeof editor.getValue === 'function' &&
+      typeof editor.setValue === 'function' &&
+      workspace?._id
+    ) {
+      const backedUpVal = getBackedUpContentForFile(workspace._id, activeFile);
+      const desiredContent =
+        typeof backedUpVal === 'string' && backedUpVal.length > 0
+          ? backedUpVal
+          : typeof activeFile.content === 'string'
+          ? activeFile.content
+          : '';
+
+      const currentEditorVal = editor.getValue();
+      if (
+        desiredContent.length > 0 &&
+        (!currentEditorVal || currentEditorVal.trim() === '')
+      ) {
+        editor.setValue(desiredContent);
+      }
+    }
+
+    const timer = setTimeout(() => {
+      ignoreNextEditorChangeRef.current = false;
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [activeFile?.id, workspace?._id, activeEditorInstance]);
+
+  useEffect(() => {
+    if (!activeEditorInstance || !activeFile) {
+      setActiveModelInstance(null);
+      return;
+    }
+    setActiveModelInstance(activeEditorInstance.getModel?.() || null);
+  }, [activeEditorInstance, activeFile?.id, activeFile?.path, activeLanguage]);
+
+  const handlePersistCollabFile = useCallback(async (nextContent) => {
+    const file = filesRef.current.find(
+      (f) => f.id === activeFileIdRef.current && !isFolderNode(f)
+    );
+    if (!file?._id || typeof nextContent !== 'string') return;
+    await api
+      .updateFile(file._id, { content: nextContent, isDirty: false })
+      .catch(() => {});
+  }, []);
+
+  useYjsMonaco({
+    editor: activeEditorInstance,
+    model: activeModelInstance,
+    wsUrl: YJS_WS_URL,
+    workspaceId: workspace?._id,
+    filePath: activeFile?.path,
+    onPersist: handlePersistCollabFile,
+    debounceMs: 2000,
+  });
 
   useLspClient({
     wsBaseUrl: API_BASE,
@@ -402,8 +567,9 @@ export default function IdeWorkspacePage() {
       if (next) {
         const activePath = activeFile?.path || activeFile?.name || '';
         setRunnerRuntime(inferStreamRuntime(activePath, workspace?.runtime));
-        if (!runnerCode && typeof activeFile?.content === 'string') {
-          setRunnerCode(activeFile.content);
+        const liveText = editorRef.current?.getValue?.();
+        if (!runnerCode && typeof liveText === 'string') {
+          setRunnerCode(liveText);
         }
       }
       return next;
@@ -415,32 +581,25 @@ export default function IdeWorkspacePage() {
     setRunnerRuntime(
       inferStreamRuntime(activeFile.path || activeFile.name, workspace?.runtime)
     );
-    setRunnerCode(activeFile.content || '');
+    const liveText = editorRef.current?.getValue?.() ?? activeFile.content ?? '';
+    setRunnerCode(liveText);
   }, [activeFile, workspace?.runtime]);
 
   const handleStreamScript = useCallback(
     async (e) => {
       e?.preventDefault?.();
       if (!runnerCode.trim() || runnerStatus === 'running') return;
-
-      if (runnerAbortRef.current) {
-        runnerAbortRef.current.abort();
-      }
+      if (runnerAbortRef.current) runnerAbortRef.current.abort();
 
       const controller = new AbortController();
       runnerAbortRef.current = controller;
-
       setRunnerLogs([]);
       setRunnerStatus('running');
 
       const appendLog = (stream, text) => {
         setRunnerLogs((prev) => [
           ...prev,
-          {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            stream,
-            text,
-          },
+          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, stream, text },
         ]);
       };
 
@@ -456,7 +615,6 @@ export default function IdeWorkspacePage() {
           }),
           signal: controller.signal,
         });
-
         if (!res.ok || !res.body) {
           throw new Error(`HTTP ${res.status}: Failed to start execution stream.`);
         }
@@ -468,20 +626,15 @@ export default function IdeWorkspacePage() {
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-
           buffer += decoder.decode(value, { stream: true });
           const blocks = buffer.split('\n\n');
           buffer = blocks.pop() || '';
 
           for (const block of blocks) {
-            const dataLine = block
-              .split('\n')
-              .find((line) => line.startsWith('data:'));
+            const dataLine = block.split('\n').find((line) => line.startsWith('data:'));
             if (!dataLine) continue;
-
             const rawJson = dataLine.slice(5).trim();
             if (!rawJson) continue;
-
             let event;
             try {
               event = JSON.parse(rawJson);
@@ -489,12 +642,8 @@ export default function IdeWorkspacePage() {
               appendLog('sys', `${rawJson}\n`);
               continue;
             }
-
             if (event.type === 'status') {
-              appendLog(
-                'sys',
-                `[${event.mode} | ${event.runtime} | timeout ${event.timeoutMs}ms]\n`
-              );
+              appendLog('sys', `[${event.mode} | ${event.runtime} | timeout ${event.timeoutMs}ms]\n`);
             } else if (event.type === 'log') {
               appendLog(event.stream === 'stderr' ? 'stderr' : 'stdout', event.data);
             } else if (
@@ -511,9 +660,7 @@ export default function IdeWorkspacePage() {
                 'sys',
                 `\n[exit code=${event.exitCode} | timedOut=${Boolean(event.timedOut)} | truncated=${Boolean(event.outputTruncated)}]\n`
               );
-              setRunnerStatus(
-                event.exitCode === 0 && !event.timedOut ? 'done' : 'error'
-              );
+              setRunnerStatus(event.exitCode === 0 && !event.timedOut ? 'done' : 'error');
             }
           }
         }
@@ -522,8 +669,22 @@ export default function IdeWorkspacePage() {
           appendLog('sys', '\n[aborted] Execution stream cancelled.\n');
           setRunnerStatus('aborted');
         } else {
-          appendLog('stderr', `\n[stream error] ${err.message}\n`);
-          setRunnerStatus('error');
+          appendLog(
+            'sys',
+            `\n[stream error] ${err.message} — running client-side WASM fallback...\n`
+          );
+          try {
+            const fallbackRes = await runWasmFallback({
+              runtime: runnerRuntime,
+              code: runnerCode,
+              stdin: runnerStdin,
+              onLog: appendLog,
+            });
+            setRunnerStatus(fallbackRes?.ok ? 'done' : 'error');
+          } catch (fallbackErr) {
+            appendLog('stderr', `\n[wasm-fallback error] ${fallbackErr.message}\n`);
+            setRunnerStatus('error');
+          }
         }
       } finally {
         if (runnerAbortRef.current === controller) {
@@ -535,21 +696,17 @@ export default function IdeWorkspacePage() {
   );
 
   const handleOpenFile = async (fileId) => {
-    const target = files.find((f) => f.id === fileId);
+    const target = filesRef.current.find((f) => f.id === fileId);
     if (target) {
-      const targetPath = getFilePath(target);
-      const parts = targetPath.split('/').filter(Boolean);
+      const parts = getFilePath(target).split('/').filter(Boolean);
       setSelectedFolderPath(parts.length > 1 ? parts.slice(0, -1).join('/') : '');
+      ignoreNextEditorChangeRef.current = true;
+      lastLoadedContentRef.current = typeof target.content === 'string' ? target.content : '';
     }
-
-    if (!openTabIds.includes(fileId)) {
-      setOpenTabIds((prev) => [...prev, fileId]);
-    }
+    setOpenTabIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
     setActiveFileId(fileId);
     if (workspace?._id) {
-      await api
-        .updateWorkspace(workspace._id, { activeFileId: fileId })
-        .catch(() => {});
+      api.updateWorkspace(workspace._id, { activeFileId: fileId }).catch(() => {});
     }
   };
 
@@ -561,87 +718,136 @@ export default function IdeWorkspacePage() {
     }
   };
 
-  const handleEditorChange = (value) => {
-    if (!activeFile) return;
-    const nextContent = value ?? '';
-    setFiles((prev) =>
-      prev.map((f) =>
-        f.id === activeFile.id ? { ...f, content: nextContent } : f
-      )
-    );
+  const handleEditorChange = () => {
+    if (ignoreNextEditorChangeRef.current) return;
+    const currentId = activeFileIdRef.current;
+    if (!currentId || !workspace?._id) return;
+
+    const liveText = editorRef.current?.getValue?.();
+    if (typeof liveText !== 'string') return;
+    if (liveText === lastLoadedContentRef.current) return;
+
+    const currentFile = filesRef.current.find((f) => f.id === currentId);
+    const existingBackup = getBackedUpContentForFile(workspace._id, currentFile);
+    const hadNonEmptyContent =
+      (typeof lastLoadedContentRef.current === 'string' &&
+        lastLoadedContentRef.current.trim().length > 0) ||
+      (typeof existingBackup === 'string' && existingBackup.trim().length > 0);
+
+    if (liveText.trim().length === 0 && hadNonEmptyContent) {
+      return;
+    }
+
+    lastLoadedContentRef.current = liveText;
     setDirtyFileIds((prev) =>
-      prev.includes(activeFile.id) ? prev : [...prev, activeFile.id]
+      prev.includes(currentId) ? prev : [...prev, currentId]
     );
+
+    setFiles((prev) => {
+      const nextList = prev.map((f) =>
+        f.id === currentId ? { ...f, content: liveText } : f
+      );
+      writeWorkspaceBackup(workspace._id, nextList);
+      return nextList;
+    });
   };
 
   const handleSaveAll = useCallback(
-    async ({ syncAfter = true } = {}) => {
+    async ({ syncAfter = false, forceActive = true } = {}) => {
       if (!workspace?._id) return;
-      if (dirtyFileIds.length === 0 && !activeFile && !syncAfter) return;
+      const currentDirty = dirtyRef.current;
+      const currentActiveId = activeFileIdRef.current;
+      const currentFiles = filesRef.current;
 
       setSaving(true);
       setFileError('');
       try {
-        const toSave =
-          dirtyFileIds.length > 0
-            ? files.filter((f) => dirtyFileIds.includes(f.id) && !isFolderNode(f))
-            : [];
+        const liveText = editorRef.current?.getValue?.();
+        let toSave = currentFiles.filter(
+          (f) => currentDirty.includes(f.id) && !isFolderNode(f)
+        );
+
+        if (toSave.length === 0 && forceActive && currentActiveId) {
+          const activeTarget = currentFiles.find(
+            (f) => f.id === currentActiveId && !isFolderNode(f)
+          );
+          if (activeTarget) {
+            toSave = [activeTarget];
+          }
+        }
 
         if (toSave.length > 0) {
-          await Promise.all(
-            toSave.map((f) =>
-              api.updateFile(f._id, { content: f.content, isDirty: false })
-            )
-          );
-          setDirtyFileIds([]);
+          const savedMap = new Map();
+
+          for (const f of toSave) {
+            const targetId = f._id || f.id;
+            const nextContent =
+              f.id === currentActiveId && typeof liveText === 'string'
+                ? liveText
+                : typeof f.content === 'string'
+                ? f.content
+                : '';
+
+            if (targetId) {
+              await api.updateFile(targetId, { content: nextContent, isDirty: false });
+            }
+            savedMap.set(f.id, nextContent);
+          }
+
+          lastLoadedContentRef.current =
+            typeof liveText === 'string'
+              ? liveText
+              : savedMap.get(currentActiveId) ?? lastLoadedContentRef.current;
+
+          setFiles((prev) => {
+            const nextList = prev.map((f) =>
+              savedMap.has(f.id)
+                ? { ...f, content: savedMap.get(f.id), isDirty: false }
+                : f
+            );
+            writeWorkspaceBackup(workspace._id, nextList);
+            return nextList;
+          });
+
+          setDirtyFileIds((prev) => prev.filter((id) => !savedMap.has(id)));
         }
 
         if (syncAfter) {
           await syncWorkspaceToContainer(workspace._id);
         }
       } catch (err) {
-        setFileError(err.message || 'Failed to save or sync workspace files.');
+        setFileError(err?.message || 'Failed to save workspace files to backend.');
         throw err;
       } finally {
         setSaving(false);
       }
     },
-    [workspace?._id, dirtyFileIds, activeFile, files, syncWorkspaceToContainer]
+    [workspace?._id, syncWorkspaceToContainer]
   );
 
   const handleRunCode = useCallback(async () => {
     if (!activeFile || !workspace?._id || running) return;
-
     setRunning(true);
     setFileError('');
     try {
-      await handleSaveAll({ syncAfter: false });
+      await handleSaveAll({ syncAfter: false, forceActive: true });
       await syncWorkspaceToContainer(workspace._id);
-
-      const command = buildRunCommand(activeFile, workspace.runtime);
       setRunSignal({
         id: Date.now(),
-        command,
+        command: buildRunCommand(activeFile, workspace.runtime),
       });
     } catch (err) {
       setFileError(err.message || 'Could not prepare or run file in sandbox.');
     } finally {
       setRunning(false);
     }
-  }, [
-    activeFile,
-    workspace?._id,
-    workspace?.runtime,
-    running,
-    handleSaveAll,
-    syncWorkspaceToContainer,
-  ]);
+  }, [activeFile, workspace?._id, workspace?.runtime, running, handleSaveAll, syncWorkspaceToContainer]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSaveAll({ syncAfter: true }).catch(() => {});
+        handleSaveAll({ syncAfter: false, forceActive: true }).catch(() => {});
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -675,11 +881,10 @@ export default function IdeWorkspacePage() {
     e.preventDefault();
     const cleaned = newEntryPath.trim().replace(/^\/+|\/+$/g, '');
     if (!cleaned || !workspace?._id || !createMode) return;
-
     setFileError('');
 
     if (createMode === 'folder') {
-      const existingFolder = files.find(
+      const existingFolder = filesRef.current.find(
         (f) => isFolderNode(f) && getFilePath(f) === cleaned
       );
       if (existingFolder) {
@@ -690,7 +895,6 @@ export default function IdeWorkspacePage() {
         setCreateMode(null);
         return;
       }
-
       try {
         const res = await api.createFile(workspace._id, {
           path: cleaned,
@@ -702,28 +906,22 @@ export default function IdeWorkspacePage() {
         });
         const created = res.file || res;
         const folderPath = getFilePath(created) || cleaned;
-        const normalized = {
-          ...created,
-          id: created._id || created.id,
-          nodeType: 'folder',
-          path: folderPath,
-        };
-
-        setFiles((prev) => [...prev, normalized]);
+        setFiles((prev) => [
+          ...prev,
+          { ...created, id: created._id || created.id, nodeType: 'folder', path: folderPath },
+        ]);
         setSelectedFolderPath(folderPath);
         setCollapsedFolders((prev) => ({ ...prev, [folderPath]: false }));
         expandParentFolders(folderPath);
         setNewEntryPath('');
         setCreateMode(null);
-
-        await syncWorkspaceToContainer(workspace._id).catch(() => {});
       } catch (err) {
         setFileError(err.message || 'Could not create folder.');
       }
       return;
     }
 
-    const existing = files.find(
+    const existing = filesRef.current.find(
       (f) => !isFolderNode(f) && getFilePath(f) === cleaned
     );
     if (existing) {
@@ -743,20 +941,13 @@ export default function IdeWorkspacePage() {
       });
       const created = res.file || res;
       const createdPath = getFilePath(created);
-      const normalized = {
-        ...created,
-        id: created._id || created.id,
-        path: createdPath,
-      };
-
+      const normalized = { ...created, id: created._id || created.id, path: createdPath };
       setFiles((prev) => [...prev, normalized]);
       setOpenTabIds((prev) => [...prev, normalized.id]);
       setActiveFileId(normalized.id);
       expandParentFolders(createdPath);
       setNewEntryPath('');
       setCreateMode(null);
-
-      await syncWorkspaceToContainer(workspace._id).catch(() => {});
     } catch (err) {
       setFileError(err.message || 'Could not create file.');
     }
@@ -782,7 +973,6 @@ export default function IdeWorkspacePage() {
     const parts = oldPath.split('/').filter(Boolean);
     const parentPrefix = parts.length > 1 ? `${parts.slice(0, -1).join('/')}/` : '';
     const nextPath = `${parentPrefix}${trimmed}`;
-
     setFileError('');
 
     try {
@@ -792,91 +982,49 @@ export default function IdeWorkspacePage() {
           path: nextPath,
           ...(targetType === 'file' ? { language: inferLanguage(nextPath) } : {}),
         });
-      } else if (targetType === 'folder' && workspace?._id) {
-        const res = await api.createFile(workspace._id, {
-          path: nextPath,
-          name: trimmed,
-          nodeType: 'folder',
-          type: 'folder',
-          language: 'plaintext',
-          content: '',
-        });
-        const created = res.file || res;
-        setFiles((prev) => [
-          ...prev,
-          {
-            ...created,
-            id: created._id || created.id,
-            nodeType: 'folder',
-            path: nextPath,
-          },
-        ]);
       }
-
       if (targetType === 'folder' && selectedFolderPath === oldPath) {
         setSelectedFolderPath(nextPath);
       }
-
       setFiles((prev) =>
         prev.map((item) => {
           const itemPath = getFilePath(item);
           if (targetType === 'file' && item.id === nodeId) {
-            return {
-              ...item,
-              name: trimmed,
-              path: nextPath,
-              language: inferLanguage(nextPath),
-            };
+            return { ...item, name: trimmed, path: nextPath, language: inferLanguage(nextPath) };
           }
           if (targetType === 'folder') {
-            if (item._id && item._id === nodeId) {
-              return { ...item, name: trimmed, path: nextPath };
-            }
-            if (itemPath === oldPath) {
+            if (item._id === nodeId || itemPath === oldPath) {
               return { ...item, name: trimmed, path: nextPath };
             }
             if (itemPath.startsWith(`${oldPath}/`)) {
               const updatedChildPath = `${nextPath}${itemPath.slice(oldPath.length)}`;
-              const childName = updatedChildPath.split('/').pop();
               return {
                 ...item,
-                name: childName,
+                name: updatedChildPath.split('/').pop(),
                 path: updatedChildPath,
-                language: isFolderNode(item)
-                  ? item.language
-                  : inferLanguage(updatedChildPath),
+                language: isFolderNode(item) ? item.language : inferLanguage(updatedChildPath),
               };
             }
           }
           return item;
         })
       );
-
-      if (workspace?._id) {
-        await syncWorkspaceToContainer(workspace._id).catch(() => {});
-      }
     } catch (err) {
       setFileError(err.message || 'Could not rename item.');
     }
   };
 
   const handleDeleteFile = async (fileId) => {
-    const fileCount = files.filter((f) => !isFolderNode(f)).length;
+    const fileCount = filesRef.current.filter((f) => !isFolderNode(f)).length;
     if (fileCount <= 1) return;
     await api.deleteFile(fileId);
-    const nextFiles = files.filter((f) => f.id !== fileId);
+    const nextFiles = filesRef.current.filter((f) => f.id !== fileId);
     const nextTabs = openTabIds.filter((id) => id !== fileId);
-    const nextDirty = dirtyFileIds.filter((id) => id !== fileId);
-
     setFiles(nextFiles);
     setOpenTabIds(nextTabs);
-    setDirtyFileIds(nextDirty);
+    setDirtyFileIds((prev) => prev.filter((id) => id !== fileId));
     if (activeFileId === fileId) {
       setActiveFileId(nextTabs[nextTabs.length - 1] || nextFiles[0]?.id || null);
-    }
-
-    if (workspace?._id) {
-      await syncWorkspaceToContainer(workspace._id).catch(() => {});
     }
   };
 
@@ -896,10 +1044,7 @@ export default function IdeWorkspacePage() {
             onClick={() => {
               if (isRenaming) return;
               setSelectedFolderPath(node.path);
-              setCollapsedFolders((prev) => ({
-                ...prev,
-                [node.path]: !prev[node.path],
-              }));
+              setCollapsedFolders((prev) => ({ ...prev, [node.path]: !prev[node.path] }));
             }}
             style={{ paddingLeft }}
             className={`group w-full pr-2 py-1.5 flex items-center justify-between font-medium text-left cursor-pointer ${
@@ -991,8 +1136,7 @@ export default function IdeWorkspacePage() {
             )}
           </div>
 
-          {!isCollapsed &&
-            node.items.map((child) => renderTreeNode(child, depth + 1))}
+          {!isCollapsed && node.items.map((child) => renderTreeNode(child, depth + 1))}
         </div>
       );
     }
@@ -1130,7 +1274,18 @@ export default function IdeWorkspacePage() {
 
           <select
             value={workspace._id}
-            onChange={(e) => navigate(`/ide/${e.target.value}`)}
+            onChange={(e) => {
+              const nextWsId = e.target.value;
+              const liveText = editorRef.current?.getValue?.();
+              const currentId = activeFileIdRef.current;
+              if (workspace?._id && currentId && typeof liveText === 'string') {
+                const flushedFiles = filesRef.current.map((f) =>
+                  f.id === currentId ? { ...f, content: liveText } : f
+                );
+                writeWorkspaceBackup(workspace._id, flushedFiles);
+              }
+              navigate(`/ide/${nextWsId}`);
+            }}
             className="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1 text-xs font-semibold text-white focus:border-indigo-500 focus:outline-none"
           >
             {workspaces.map((ws) => (
@@ -1150,7 +1305,6 @@ export default function IdeWorkspacePage() {
           <button
             type="button"
             onClick={toggleQuickRunner}
-            title="Toggle Quick Script Stream Runner"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors ${
               runnerOpen
                 ? 'bg-sky-600/20 text-sky-200 border-sky-500/40'
@@ -1163,7 +1317,9 @@ export default function IdeWorkspacePage() {
 
           <button
             type="button"
-            onClick={() => handleSaveAll({ syncAfter: true }).catch(() => {})}
+            onClick={() =>
+              handleSaveAll({ syncAfter: false, forceActive: true }).catch(() => {})
+            }
             disabled={saving}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition-colors"
           >
@@ -1177,7 +1333,6 @@ export default function IdeWorkspacePage() {
             type="button"
             onClick={handleRunCode}
             disabled={!activeFile || running || saving}
-            title="Save, sync files to sandbox, and run active file"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors"
           >
             <Play className="w-3.5 h-3.5" />
@@ -1203,11 +1358,7 @@ export default function IdeWorkspacePage() {
                     openCreateInput('file', selectedFolderPath);
                   }
                 }}
-                title={
-                  selectedFolderPath
-                    ? `New File in ${selectedFolderPath}`
-                    : 'New File'
-                }
+                title={selectedFolderPath ? `New File in ${selectedFolderPath}` : 'New File'}
                 className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
               >
                 <FilePlus2 className="w-4 h-4" />
@@ -1222,12 +1373,8 @@ export default function IdeWorkspacePage() {
                     openCreateInput('folder', selectedFolderPath);
                   }
                 }}
-                title={
-                  selectedFolderPath
-                    ? `New Folder in ${selectedFolderPath}`
-                    : 'New Folder'
-                }
-                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-indigo-300"
+                title={selectedFolderPath ? `New Folder in ${selectedFolderPath}` : 'New Folder'}
+                className="p-0.5 sm:p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-indigo-300"
               >
                 <FolderPlus className="w-4 h-4" />
               </button>
@@ -1292,12 +1439,8 @@ export default function IdeWorkspacePage() {
                         Inactive Docker Sandbox — Running in Local Shell Fallback Mode
                       </p>
                       <p className="mt-0.5 text-amber-200/80">
-                        No active Docker container is running for this session, so
-                        container file sync and isolated runtime execution are
-                        unavailable. Start Docker Desktop, then click{' '}
-                        <span className="font-semibold text-amber-100">
-                          Reconnect Sandbox
-                        </span>{' '}
+                        Start Docker Desktop, then click{' '}
+                        <span className="font-semibold text-amber-100">Reconnect Sandbox</span>{' '}
                         in the terminal header.
                       </p>
                     </div>
@@ -1317,8 +1460,7 @@ export default function IdeWorkspacePage() {
                         Sandbox Terminal Connection Error
                       </p>
                       <p className="mt-0.5 text-rose-200/85">
-                        {sandboxStatus.message ||
-                          'Failed to connect to the sandbox WebSocket terminal.'}
+                        {sandboxStatus.message || 'Failed to connect to the sandbox WebSocket terminal.'}
                       </p>
                     </div>
                   </div>
@@ -1337,9 +1479,7 @@ export default function IdeWorkspacePage() {
                   <div className="flex items-start gap-2">
                     <RefreshCw
                       className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        syncBanner.type === 'error'
-                          ? 'text-rose-400'
-                          : 'text-amber-400'
+                        syncBanner.type === 'error' ? 'text-rose-400' : 'text-amber-400'
                       }`}
                     />
                     <div>
@@ -1371,16 +1511,83 @@ export default function IdeWorkspacePage() {
           <div className="flex-1 min-h-0">
             {activeFile ? (
               <Editor
+                key={activeFile.id}
                 height="100%"
                 theme="vs-dark"
                 path={activeFile.path}
                 language={activeLanguage}
-                value={activeFile.content}
+                defaultValue={activeFile.content}
                 onChange={handleEditorChange}
                 onMount={(editor, monaco) => {
                   editorRef.current = editor;
                   monacoRef.current = monaco;
+                  setActiveEditorInstance(editor);
+                  setActiveModelInstance(editor.getModel?.() || null);
                   setMonacoReady(true);
+
+                  if (monaco && !pythonCompletionRegisteredRef.current) {
+                    pythonCompletionRegisteredRef.current = true;
+                    const pythonKeywords = [
+                      'print',
+                      'input',
+                      'len',
+                      'range',
+                      'int',
+                      'str',
+                      'float',
+                      'list',
+                      'dict',
+                      'set',
+                      'def',
+                      'return',
+                      'if',
+                      'elif',
+                      'else',
+                      'for',
+                      'while',
+                      'import',
+                      'from',
+                      'class',
+                      'try',
+                      'except',
+                      'True',
+                      'False',
+                      'None',
+                    ];
+
+                    monaco.languages.registerCompletionItemProvider('python', {
+                      provideCompletionItems: (model, position) => {
+                        const word = model.getWordUntilPosition(position);
+                        const range = {
+                          startLineNumber: position.lineNumber,
+                          endLineNumber: position.lineNumber,
+                          startColumn: word.startColumn,
+                          endColumn: word.endColumn,
+                        };
+
+                        const suggestions = pythonKeywords.map((kw) => {
+                          const isFn =
+                            kw === 'print' ||
+                            kw === 'input' ||
+                            kw === 'len' ||
+                            kw === 'range';
+                          return {
+                            label: kw,
+                            kind: isFn
+                              ? monaco.languages.CompletionItemKind.Function
+                              : monaco.languages.CompletionItemKind.Keyword,
+                            insertText: isFn ? `${kw}($1)` : kw,
+                            insertTextRules: isFn
+                              ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
+                              : monaco.languages.CompletionItemInsertTextRule.None,
+                            range,
+                          };
+                        });
+
+                        return { suggestions };
+                      },
+                    });
+                  }
                 }}
                 options={{
                   fontSize: 14,
@@ -1407,7 +1614,6 @@ export default function IdeWorkspacePage() {
                   <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
                     Quick Script Runner
                   </span>
-
                   <select
                     value={runnerRuntime}
                     onChange={(e) => setRunnerRuntime(e.target.value)}
@@ -1418,7 +1624,6 @@ export default function IdeWorkspacePage() {
                     <option value="node">Node.js (20)</option>
                     <option value="cpp">C++ (g++ / C++20)</option>
                   </select>
-
                   <input
                     type="number"
                     min={1000}
@@ -1427,10 +1632,8 @@ export default function IdeWorkspacePage() {
                     value={runnerTimeoutMs}
                     onChange={(e) => setRunnerTimeoutMs(e.target.value)}
                     disabled={runnerStatus === 'running'}
-                    title="Execution timeout in milliseconds"
                     className="w-24 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-100"
                   />
-
                   {activeFile && (
                     <button
                       type="button"
@@ -1441,7 +1644,6 @@ export default function IdeWorkspacePage() {
                       Load Active File
                     </button>
                   )}
-
                   <span className="text-[11px] text-slate-400 capitalize">
                     Status: {runnerStatus}
                   </span>
@@ -1468,7 +1670,6 @@ export default function IdeWorkspacePage() {
                       Run Stream
                     </button>
                   )}
-
                   <button
                     type="button"
                     onClick={() => {
@@ -1480,7 +1681,6 @@ export default function IdeWorkspacePage() {
                   >
                     Clear
                   </button>
-
                   <button
                     type="button"
                     onClick={() => setRunnerOpen(false)}
