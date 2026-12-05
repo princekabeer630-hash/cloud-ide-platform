@@ -6,12 +6,23 @@ import pty from 'node-pty';
 const execFileAsync = promisify(execFile);
 
 const RUNTIME_CONFIG = {
-  node: { image: 'node:20-alpine', shell: 'sh' },
-  python: { image: 'python:3.12-alpine', shell: 'sh' },
-  cpp: { image: 'gcc:13', shell: 'bash' },
+  node: {
+    image: 'node:20-alpine',
+    shell: 'sh',
+    limits: { memoryMb: 512, cpus: 1.0, pidsLimit: 128 },
+  },
+  python: {
+    image: 'python:3.12-alpine',
+    shell: 'sh',
+    limits: { memoryMb: 512, cpus: 1.0, pidsLimit: 128 },
+  },
+  cpp: {
+    image: 'gcc:13',
+    shell: 'bash',
+    limits: { memoryMb: 512, cpus: 1.0, pidsLimit: 128 },
+  },
 };
 
-// Track active container names by workspaceId (most recent first)
 const activeContainersByWorkspace = new Map();
 
 function normalizeWorkspaceKey(workspaceId) {
@@ -47,6 +58,14 @@ export function getActiveContainerName(workspaceId) {
   return list && list.length > 0 ? list[0] : null;
 }
 
+export function listTrackedContainers() {
+  const result = {};
+  for (const [wsId, names] of activeContainersByWorkspace.entries()) {
+    result[wsId] = [...names];
+  }
+  return result;
+}
+
 function sanitizeRelPath(filePath = '') {
   const normalized = String(filePath)
     .replace(/\\/g, '/')
@@ -66,18 +85,91 @@ function isDockerAvailable() {
   });
 }
 
-async function isContainerRunning(containerName) {
-  if (!containerName) return false;
+export async function inspectContainer(containerName) {
+  if (!containerName) return null;
   try {
     const { stdout } = await execFileAsync(
       'docker',
-      ['inspect', '-f', '{{.State.Running}}', containerName],
+      ['inspect', containerName],
       { timeout: 6000 }
     );
-    return String(stdout).trim() === 'true';
+    const parsed = JSON.parse(stdout);
+    return Array.isArray(parsed) ? parsed[0] || null : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function isContainerRunning(containerName) {
+  const info = await inspectContainer(containerName);
+  return Boolean(info?.State?.Running);
+}
+
+export async function stopAndRemoveContainer(workspaceId, containerName) {
+  if (workspaceId && containerName) {
+    unregisterActiveContainer(workspaceId, containerName);
+  }
+  if (!containerName) return;
+  try {
+    await execFileAsync('docker', ['rm', '-f', containerName], { timeout: 8000 });
+  } catch {
+    // Container may already be removed via --rm
+  }
+}
+
+export function buildDockerRunArgs({
+  workspaceId,
+  containerName,
+  cfg,
+  networkMode = process.env.SANDBOX_NETWORK_MODE || 'none',
+  seccompProfile = process.env.SANDBOX_SECCOMP_PROFILE || 'default',
+  readOnlyRootfs = process.env.SANDBOX_READ_ONLY_ROOTFS !== 'false',
+}) {
+  const limits = cfg.limits || { memoryMb: 512, cpus: 1.0, pidsLimit: 128 };
+  const memArg = `${limits.memoryMb}m`;
+
+  const args = [
+    'run',
+    '--rm',
+    '-it',
+    '--name',
+    containerName,
+    '--label',
+    'forgecloud.managed=true',
+    '--label',
+    `forgecloud.workspaceId=${normalizeWorkspaceKey(workspaceId) || 'default'}`,
+    '--memory',
+    memArg,
+    '--memory-swap',
+    memArg,
+    '--cpus',
+    String(limits.cpus),
+    '--pids-limit',
+    String(limits.pidsLimit),
+    '--security-opt',
+    'no-new-privileges:true',
+    '--cap-drop',
+    'ALL',
+    '--network',
+    networkMode,
+    '--tmpfs',
+    '/tmp:rw,noexec,nosuid,size=64m',
+    '--tmpfs',
+    '/workspace:rw,exec,nosuid,size=128m',
+    '-w',
+    '/workspace',
+  ];
+
+  if (seccompProfile && seccompProfile !== 'default') {
+    args.push('--security-opt', `seccomp=${seccompProfile}`);
+  }
+
+  if (readOnlyRootfs) {
+    args.push('--read-only');
+  }
+
+  args.push(cfg.image, cfg.shell);
+  return args;
 }
 
 export async function syncWorkspaceFiles(workspaceId, files = []) {
@@ -168,23 +260,11 @@ export async function createSandboxPty({
   if (dockerReady) {
     registerActiveContainer(workspaceId, containerName);
 
-    // Ephemeral container with strict cgroups/memory/CPU/PID and privilege restrictions
-    const dockerArgs = [
-      'run',
-      '--rm',
-      '-it',
-      '--name',
+    const dockerArgs = buildDockerRunArgs({
+      workspaceId,
       containerName,
-      '--memory=512m',
-      '--memory-swap=512m',
-      '--cpus=1.0',
-      '--pids-limit=128',
-      '--security-opt=no-new-privileges',
-      '--cap-drop=ALL',
-      '--network=bridge',
-      cfg.image,
-      cfg.shell,
-    ];
+      cfg,
+    });
 
     ptyProcess = pty.spawn('docker', dockerArgs, {
       name: 'xterm-256color',
@@ -198,7 +278,6 @@ export async function createSandboxPty({
       unregisterActiveContainer(workspaceId, containerName);
     });
   } else {
-    // Local fallback PTY when Docker daemon is not running
     const localShell = process.platform === 'win32' ? 'cmd.exe' : 'bash';
     ptyProcess = pty.spawn(localShell, [], {
       name: 'xterm-256color',
@@ -217,7 +296,7 @@ export async function createSandboxPty({
       // Ignore already-exited PTY process
     }
     if (dockerReady) {
-      execFile('docker', ['rm', '-f', containerName], () => {});
+      stopAndRemoveContainer(workspaceId, containerName).catch(() => {});
     }
   }
 
