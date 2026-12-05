@@ -224,11 +224,28 @@ export async function syncWorkspaceFiles(workspaceId, files = []) {
     syncedCount += 1;
   }
 
-  await execFileAsync(
-    'docker',
-    ['exec', '-i', containerName, 'sh', '-lc', commands.join('\n')],
-    { timeout: 15000 }
-  );
+  const script = `${commands.join('\n')}\n`;
+
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      'docker',
+      ['exec', '-i', containerName, 'sh', '-s'],
+      { timeout: 15000 },
+      (err, stdout, stderr) => {
+        if (err) {
+          err.stderr = stderr;
+          reject(err);
+        } else {
+          resolve({ stdout, stderr });
+        }
+      }
+    );
+
+    child.stdin.on('error', (err) => {
+      reject(err);
+    });
+    child.stdin.end(script, 'utf8');
+  });
 
   return {
     synced: true,
@@ -237,7 +254,6 @@ export async function syncWorkspaceFiles(workspaceId, files = []) {
     syncedCount,
   };
 }
-
 export async function createSandboxPty({
   workspaceId,
   runtime = 'node',

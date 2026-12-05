@@ -10,12 +10,13 @@ import filesRouter from './routes/files.js';
 import executeRouter from './routes/execute.js';
 import { attachTerminalWebSocket } from './ws/terminalSocket.js';
 import { attachLspWebSocket } from './ws/lspSocket.js';
+import { attachYjsWebSocket } from './ws/yjsSocket.js';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
 
 app.use(cors());
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', service: 'forgecloud-server' });
@@ -47,9 +48,10 @@ async function start() {
   const server = http.createServer(app);
   attachTerminalWebSocket(server);
   attachLspWebSocket(server);
+  attachYjsWebSocket(server);
 
   server.listen(PORT, () => {
-    console.log(`[api] ForgeCloud API, PTY & LSP WebSockets listening on http://localhost:${PORT}`);
+    console.log(`[api] ForgeCloud API, PTY, LSP & Yjs WebSockets listening on http://localhost:${PORT}`);
   });
 }
 
